@@ -6,14 +6,14 @@ Plug a radio in over USB (or point Forge at its IP address) and read, edit and w
 every setting with no internet, no account and no cloud. Each change is shown for
 review before it is written and read back afterwards to prove the radio kept it.
 
-- Program one radio, or a whole team at once (Team kit: Tech1…Tech5 with shared channels and keys).
+- Program one radio at a time, with each USB radio on its own connection. Team kits (Tech1…Tech5 with shared channels and keys) are coming.
 - Ships with the latest Meshtastic Beta and MeshCore release firmware for every board, ready offline.
 - Snapshots of every radio you read, with compare and restore.
 - Mac (Intel + Apple Silicon), Windows, Linux and Raspberry Pi.
 
 Downloads: https://github.com/TheLogsAreScreaming/NOTORYX-Forge-Releases
 
-Status: early development. See [docs/PLAN.md](docs/PLAN.md).
+Status: early test builds. Checked on real hardware: reading, writing and reading back every setting on a Meshtastic T1000-E (firmware 2.7.26) over USB. Not yet checked: Wi-Fi/TCP radios, flashing from the app, MeshCore radios and the installers on every platform. Roadmap: [docs/PLAN.md](docs/PLAN.md).
 
 ## License
 
