@@ -61,7 +61,9 @@ jobs:
         with:
           targets: ${{ matrix.name == 'macos-universal' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: src-tauri, key: ${{ matrix.name }} }
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.name }}
       - run: npm ci
       - name: Unpack the firmware pack into the app
         if: inputs.with_firmware
