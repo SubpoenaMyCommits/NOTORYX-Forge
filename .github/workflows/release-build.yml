@@ -1,0 +1,94 @@
+name: Release build
+# Builds installers for every platform. Publishing to NOTORYX-Forge-Releases is
+# done by hand from these artifacts after they've been checked.
+on:
+  workflow_dispatch:
+    inputs:
+      with_firmware:
+        description: "Put the offline firmware pack inside the installers"
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the firmware pack from the official releases
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I tools/build_firmware_pack.py --out firmware-pack --zip NOTORYX-Forge-firmware-pack.zip
+      - name: Checksum
+        run: sha256sum NOTORYX-Forge-firmware-pack.zip > NOTORYX-Forge-firmware-pack.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-pack
+          path: |
+            NOTORYX-Forge-firmware-pack.zip
+            NOTORYX-Forge-firmware-pack.zip.sha256
+          retention-days: 5
+          compression-level: 0
+
+  app:
+    needs: firmware
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-universal
+            os: macos-15
+            args: --target universal-apple-darwin --bundles app,dmg
+          - name: windows-x64
+            os: windows-latest
+            args: --bundles nsis
+          - name: linux-x64
+            os: ubuntu-22.04
+            args: --bundles deb,appimage
+          - name: raspberry-pi-arm64
+            os: ubuntu-22.04-arm
+            args: --bundles deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libudev-dev xdg-utils
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.name == 'macos-universal' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri, key: ${{ matrix.name }} }
+      - run: npm ci
+      - name: Unpack the firmware pack into the app
+        if: inputs.with_firmware
+        uses: actions/download-artifact@v4
+        with: { name: firmware-pack, path: pack }
+      - if: inputs.with_firmware
+        shell: bash
+        run: |
+          python3 -c "import zipfile; zipfile.ZipFile('pack/NOTORYX-Forge-firmware-pack.zip').extractall('src-tauri')"
+          ls src-tauri/firmware | head
+          echo 'TAURI_EXTRA={"bundle":{"resources":{"firmware/":"firmware/"}}}' >> "$GITHUB_ENV"
+      - name: Build
+        shell: bash
+        run: |
+          if [ -n "$TAURI_EXTRA" ]; then npx tauri build ${{ matrix.args }} --config "$TAURI_EXTRA"; else npx tauri build ${{ matrix.args }}; fi
+      - name: Collect installers
+        shell: bash
+        run: |
+          mkdir -p out
+          find src-tauri/target -path '*/bundle/*' \( -name '*.dmg' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} out/ \;
+          if [ -d "src-tauri/target/universal-apple-darwin/release/bundle/macos" ]; then
+            (cd src-tauri/target/universal-apple-darwin/release/bundle/macos && ditto -c -k --keepParent "NOTORYX Forge.app" "$GITHUB_WORKSPACE/out/NOTORYX-Forge-macos-universal.app.zip")
+          fi
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+          retention-days: 5
+          compression-level: 0

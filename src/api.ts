@@ -1,0 +1,46 @@
+// Talks to the Rust side inside the app. In a plain browser (design work,
+// screenshots) it runs a demo radio instead, clearly marked as a demo.
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type {
+  Change, LogLine, Pack, Plan, PortInfo, RadioState, Schema, SnapshotEntry, Target, Uf2Drive, WriteResult,
+} from "./types";
+import * as demo from "./demo/demo";
+
+export const inApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export const api = {
+  schema: (): Promise<Schema> => (inApp ? invoke("schema") : demo.schema()),
+  listPorts: (): Promise<PortInfo[]> => (inApp ? invoke("list_ports") : demo.listPorts()),
+  connect: (target: Target): Promise<{ id: string; state: RadioState }> =>
+    inApp ? invoke("connect", { target }) : demo.connect(target),
+  read: (id: string): Promise<RadioState> => (inApp ? invoke("read", { id }) : demo.read(id)),
+  changes: (id: string, plan: Plan): Promise<Change[]> => (inApp ? invoke("changes", { id, plan }) : demo.changes(id, plan)),
+  write: (id: string, plan: Plan): Promise<WriteResult> => (inApp ? invoke("write", { id, plan }) : demo.write(id, plan)),
+  disconnect: (id: string): Promise<void> => (inApp ? invoke("disconnect", { id }) : demo.disconnect(id)),
+  snapshots: (nodeId?: string): Promise<SnapshotEntry[]> =>
+    inApp ? invoke("snapshot_list", { nodeId: nodeId ?? null }) : demo.snapshots(),
+  loadSnapshot: (file: string): Promise<{ label: string; state: RadioState }> =>
+    inApp ? invoke("snapshot_load", { file }) : demo.loadSnapshot(file),
+  firmwarePacks: (): Promise<Pack[]> => (inApp ? invoke("firmware_packs") : demo.firmwarePacks()),
+  importFirmware: (zip: string): Promise<string> => (inApp ? invoke("firmware_import", { zip }) : Promise.reject("Import works in the app")),
+  uf2Drives: (): Promise<Uf2Drive[]> => (inApp ? invoke("uf2_drives") : Promise.resolve([])),
+  flashUf2: (packRoot: string, file: string, sha256: string, drive: string): Promise<void> =>
+    inApp ? invoke("flash_uf2", { packRoot, file, sha256, drive }) : Promise.reject("Flashing works in the app"),
+};
+
+export function onLog(fn: (l: LogLine) => void): () => void {
+  if (inApp) {
+    let un: (() => void) | undefined;
+    listen<LogLine>("forge-log", (e) => fn(e.payload)).then((u) => (un = u));
+    return () => un?.();
+  }
+  return demo.onLog(fn);
+}
+
+export async function pickFile(): Promise<string | null> {
+  if (!inApp) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const r = await open({ multiple: false, filters: [{ name: "Firmware pack", extensions: ["zip"] }] });
+  return typeof r === "string" ? r : null;
+}
