@@ -92,7 +92,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="top">
-        <div className="brand"><img src="/icon.svg" alt="" />NOTORYX FORGE</div>
+        <div className="brand"><img src="/icon.png" alt="" />NOTORYX FORGE</div>
         <nav className="tabs" aria-label="Workspaces">
           {(["radios", "program", "snapshots", "firmware"] as Tab[]).map((t) => (
             <button key={t} className={`tab${tab === t ? " on" : ""}`} onClick={() => setTab(t)} disabled={t === "program" && !radio}>{t[0].toUpperCase() + t.slice(1)}</button>

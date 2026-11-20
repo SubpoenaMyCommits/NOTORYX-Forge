@@ -18,7 +18,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .app { display: grid; grid-template-rows: auto auto 1fr auto; height: 100%; }
 .top { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--steel); border-bottom: 1px solid var(--rim); }
 .brand { display: flex; align-items: center; gap: 8px; font-family: var(--f-head); font-weight: 600; letter-spacing: .05em; }
-.brand img { width: 22px; height: 22px; }
+.brand img { width: 26px; height: 26px; border-radius: 6px; }
 .tabs { display: flex; gap: 2px; margin-left: 14px; }
 .tab { padding: 6px 12px; border-radius: 6px; color: var(--dim); background: none; border: 0; cursor: pointer; }
 .tab.on { background: var(--plate); color: var(--text); }
