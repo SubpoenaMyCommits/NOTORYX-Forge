@@ -7,3 +7,4 @@ firmware-pack/
 .DS_Store
 *.log
 .firmware-cache/
+NOTORYX-Forge-firmware-pack.zip*
