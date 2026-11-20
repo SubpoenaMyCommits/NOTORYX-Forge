@@ -13,7 +13,7 @@ review before it is written and read back afterwards to prove the radio kept it.
 
 Downloads: https://github.com/TheLogsAreScreaming/NOTORYX-Forge-Releases
 
-Status: early test builds. Checked on real hardware: reading, writing and reading back every setting on a Meshtastic T1000-E (firmware 2.7.26) over USB. Not yet checked: Wi-Fi/TCP radios, flashing from the app, MeshCore radios and the installers on every platform. Roadmap: [docs/PLAN.md](docs/PLAN.md).
+Status: early test builds. Checked on real hardware: reading, writing and reading back every setting on a Meshtastic T1000-E (firmware 2.7.26) over USB. Not yet checked: Wi-Fi/TCP radios, flashing from the app, MeshCore radios and the installers on every platform. 
 
 ## License
 
