@@ -122,7 +122,7 @@ impl Deframer {
         self.text.extend(self.buf.drain(..n));
         while let Some(nl) = self.text.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = self.text.drain(..=nl).collect();
-            let s = String::from_utf8_lossy(&line).trim().to_string();
+            let s = strip_ansi(&String::from_utf8_lossy(&line)).trim().to_string();
             if !s.is_empty() {
                 out.push(Chunk::Text(s));
             }
@@ -131,6 +131,27 @@ impl Deframer {
             self.text.clear();
         }
     }
+}
+
+/// Remove terminal colour codes from the radio's debug text.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            if it.peek() == Some(&'[') {
+                it.next();
+                for d in it.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 pub fn frame(payload: &[u8]) -> Vec<u8> {
@@ -147,7 +168,17 @@ pub struct Link {
 }
 
 impl Link {
+    /// Open and wake the radio so it starts talking the framed protocol.
     pub fn open(target: &Target) -> Result<Link> {
+        let mut link = Link::open_passive(target)?;
+        // Wake a sleeping radio and resync its parser.
+        link.wire.write_all(&[START2; 32])?;
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(link)
+    }
+
+    /// Open without sending a single byte (for identifying what's on a port).
+    pub fn open_passive(target: &Target) -> Result<Link> {
         let wire: Box<dyn Wire> = match target {
             Target::Serial { port } => {
                 let mut p = serialport::new(port, 115_200)
@@ -171,11 +202,7 @@ impl Link {
                 Box::new(TcpWire(s))
             }
         };
-        let mut link = Link { wire, de: Deframer::default(), queue: Default::default(), target: target.clone() };
-        // Wake a sleeping radio and resync its parser.
-        link.wire.write_all(&[START2; 32])?;
-        std::thread::sleep(Duration::from_millis(100));
-        Ok(link)
+        Ok(Link { wire, de: Deframer::default(), queue: Default::default(), target: target.clone() })
     }
 
     pub fn send(&mut self, payload: &[u8]) -> Result<()> {
@@ -268,6 +295,9 @@ mod tests {
         let text: Vec<_> = got.iter().filter_map(|c| if let Chunk::Text(t) = c { Some(t.clone()) } else { None }).collect();
         assert_eq!(frames, vec![3, 300]);
         assert_eq!(text, vec!["INFO boot ok", "DEBUG x"]);
+        let mut d = Deframer::default();
+        let got = d.push(b"\x1b[34mDEBUG \x1b[0m| hello\n");
+        assert!(matches!(&got[0], Chunk::Text(t) if t == "DEBUG | hello"));
     }
 
     #[test]

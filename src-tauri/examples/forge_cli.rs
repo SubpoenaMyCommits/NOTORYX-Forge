@@ -1,0 +1,142 @@
+//! Bench tool for testing Forge's radio code without the app window.
+//!
+//!   cargo run --example forge_cli -- ports
+//!   cargo run --example forge_cli -- listen <port> [seconds]     (sends nothing)
+//!   cargo run --example forge_cli -- read <port|host:4403>
+//!   cargo run --example forge_cli -- get <port> <area.section.field>      (read-only)
+//!   cargo run --example forge_cli -- set <port> <area.section.field> <json value> [--yes]
+//!       Without --yes it only prints the change. With --yes it writes and reads back.
+//!
+//! Secrets (keys, passwords) are never printed.
+
+use std::time::{Duration, Instant};
+
+use forge_lib::link::{list_ports, Chunk, Link, Target};
+use forge_lib::meshtastic::{Plan, Session};
+use serde_json::Value;
+
+fn target(s: &str) -> Target {
+    if s.starts_with('/') || s.starts_with("COM") {
+        Target::Serial { port: s.into() }
+    } else {
+        let (h, p) = s.split_once(':').unwrap_or((s, "4403"));
+        Target::Tcp { host: h.into(), port: p.parse().ok() }
+    }
+}
+
+fn log(level: &str, msg: &str) {
+    if level == "radio" {
+        return; // radio debug text is noisy; `listen` shows it
+    }
+    eprintln!("[{level}] {msg}");
+}
+
+fn redact(mut v: Value) -> Value {
+    match &mut v {
+        Value::Object(o) => {
+            for (k, x) in o.iter_mut() {
+                if k.contains("psk") || k.contains("private_key") || k.contains("password") {
+                    *x = Value::String("<hidden>".into());
+                } else {
+                    *x = redact(x.take());
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| *x = redact(x.take())),
+        _ => {}
+    }
+    v
+}
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("ports") => {
+            for p in list_ports() {
+                println!("{}  {}  vid={:?} pid={:?}", p.port, p.label, p.vid, p.pid);
+            }
+        }
+        Some("listen") => {
+            let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);
+            let mut l = Link::open_passive(&target(&args[1]))?;
+            let until = Instant::now() + Duration::from_secs(secs);
+            let (mut frames, mut lines) = (0, 0);
+            while Instant::now() < until {
+                match l.next(Duration::from_millis(300))? {
+                    Some(Chunk::Text(t)) => {
+                        lines += 1;
+                        if lines <= 15 {
+                            println!("text: {t}");
+                        }
+                    }
+                    Some(Chunk::Frame(f)) => {
+                        frames += 1;
+                        println!("frame: {} bytes", f.len());
+                    }
+                    None => {}
+                }
+            }
+            println!("heard {lines} text lines and {frames} frames in {secs}s (nothing sent)");
+        }
+        Some("read") => {
+            let mut s = Session::new(target(&args[1]));
+            let st = s.read(&log)?;
+            println!("node {}  fw {}  hw {}", st.node_id, st.metadata["firmware_version"], st.metadata["hw_model"]);
+            println!("owner {}", redact(st.owner.clone()));
+            println!("config sections: {:?}", st.config.keys().collect::<Vec<_>>());
+            println!("module sections: {:?}", st.module_config.keys().collect::<Vec<_>>());
+            println!("lora {}", redact(st.config["lora"].clone()));
+            for c in &st.channels {
+                println!("channel {}", redact(c.clone()));
+            }
+            s.close();
+        }
+        Some("get") => {
+            // Read-only: print one field.
+            let mut s = Session::new(target(&args[1]));
+            let st = s.read(&log)?;
+            let mut parts = args[2].split('.');
+            let (area, section, field) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+            let sec = if area == "config" { &st.config[section] } else { &st.module_config[section] };
+            println!("{} = {}", args[2], redact(sec[field].clone()));
+            s.close();
+        }
+        Some("set") => {
+            let (path, raw) = (&args[2], &args[3]);
+            let value: Value = serde_json::from_str(raw)?;
+            let mut s = Session::new(target(&args[1]));
+            let st = s.read(&log)?;
+            let mut parts = path.split('.');
+            let (area, section, field) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+            let mut plan = Plan::default();
+            let mut sec = match area {
+                "config" => st.config[section].clone(),
+                "module_config" => st.module_config[section].clone(),
+                _ => anyhow::bail!("only config.* and module_config.* here"),
+            };
+            println!("{path}: {} -> {value}", sec[field]);
+            sec[field] = value;
+            if area == "config" {
+                plan.config.insert(section.into(), sec);
+            } else {
+                plan.module_config.insert(section.into(), sec);
+            }
+            for c in s.changes(&plan)? {
+                println!("change {} : {} -> {}", c.path, c.from, c.to);
+            }
+            if !args.iter().any(|a| a == "--yes") {
+                println!("Dry run: nothing written. Add --yes to write this change.");
+                s.close();
+                return Ok(());
+            }
+            let r = s.write(&plan, &log)?;
+            println!("written {} message(s), acked {}, verified {}", r.written, r.acked, r.verified);
+            for m in &r.mismatches {
+                println!("MISMATCH {} : radio has {} wanted {}", m.path, m.from, m.to);
+            }
+            s.close();
+        }
+        _ => eprintln!("usage: forge_cli ports | listen <port> [secs] | read <port> | get <port> <path> | set <port> <path> <json> [--yes]"),
+    }
+    Ok(())
+}
