@@ -6,3 +6,4 @@ firmware-pack/
 *.forgepack
 .DS_Store
 *.log
+.firmware-cache/
