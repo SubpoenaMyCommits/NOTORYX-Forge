@@ -1,0 +1,35 @@
+[package]
+name = "notoryx-forge"
+version = "0.1.0"
+description = "Offline radio programmer for Meshtastic and MeshCore"
+authors = ["TheLogsAreScreaming"]
+license = "GPL-3.0-only"
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+name = "forge_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+protox = "0.10"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+prost = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+serialport = "4"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

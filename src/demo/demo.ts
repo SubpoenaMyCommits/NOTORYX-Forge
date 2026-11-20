@@ -1,0 +1,132 @@
+// Demo radio for the browser preview. Example data only; nothing talks to hardware.
+import type { Json, LogLine, Obj, Pack, Plan, PortInfo, RadioState, Schema, Target, WriteResult } from "../types";
+import { changes as diffChanges, clone } from "../model";
+import schemaJson from "./schema.json";
+
+const SCHEMA = schemaJson as unknown as Schema;
+const listeners = new Set<(l: LogLine) => void>();
+const radios = new Map<string, RadioState>();
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const now = () => new Date().toTimeString().slice(0, 8);
+const log = (radio: string, level: string, msg: string) => listeners.forEach((f) => f({ radio, level, msg, at: now() }));
+
+function defaults(msg: string, depth = 0): Obj {
+  const o: Obj = {};
+  for (const f of SCHEMA.messages[msg] ?? []) {
+    let v: Json;
+    if (f.repeated) v = [];
+    else if (f.kind === "bool") v = false;
+    else if (f.kind === "string" || f.kind === "bytes") v = "";
+    else if (f.kind === "int64") v = "0";
+    else if (f.kind === "enum") v = f.options?.[0] ?? "";
+    else if (f.kind === "message") v = depth < 3 && f.message ? defaults(f.message, depth + 1) : {};
+    else v = 0;
+    o[f.name] = v;
+  }
+  return o;
+}
+
+function sample(label: string, n: number): RadioState {
+  const config: Record<string, Obj> = {};
+  const module_config: Record<string, Obj> = {};
+  for (const [key, msg] of Object.entries(SCHEMA.sections)) {
+    const [area, name] = key.split(".");
+    if (area === "config" && name !== "sessionkey") config[name] = defaults(msg);
+    if (area === "module_config") module_config[name] = defaults(msg);
+  }
+  Object.assign(config.lora, { use_preset: true, modem_preset: "LONG_FAST", region: "US", hop_limit: 7, tx_enabled: true, tx_power: 30, channel_num: 20 });
+  Object.assign(config.device, { role: "CLIENT", node_info_broadcast_secs: 10800 });
+  Object.assign(config.position, { position_broadcast_secs: 900, gps_mode: "ENABLED" });
+  Object.assign(config.bluetooth, { enabled: true, mode: "RANDOM_PIN" });
+  Object.assign(config.security, { private_key: btoa("example-private-key-not-real!!!!"), public_key: btoa("example-public-key-not-real!!!!!") });
+  const ch = (index: number, role: string, name: string, psk: string) => ({
+    index, role, settings: { ...defaults("ChannelSettings"), name, psk, module_settings: { position_precision: 32, is_muted: false } },
+  });
+  return {
+    node_num: 0xa1b2c3d4 + n,
+    node_id: `!${(0xa1b2c3d4 + n).toString(16)}`,
+    target: { kind: "serial", port: label },
+    read_at: new Date().toISOString(),
+    my_info: { my_node_num: 0xa1b2c3d4 + n, reboot_count: 12, min_app_version: 30200 },
+    metadata: { firmware_version: "2.7.26.54e0d8d", hw_model: "RAK4631", hasBluetooth: true, role: "CLIENT" },
+    owner: { id: `!a1b2c3d${4 + n}`, long_name: n ? `Radio ${n + 1}` : "Base Camp 1", short_name: n ? `R${n + 1}` : "BC1", hw_model: "RAK4631", is_licensed: false, role: "CLIENT", public_key: btoa("example-public-key-not-real!!!!!") },
+    config,
+    module_config,
+    channels: [
+      ch(0, "PRIMARY", "", "AQ=="),
+      ch(1, "SECONDARY", "Trail", btoa("example-trail-key-not-real-32by!")),
+      ...[2, 3, 4, 5, 6, 7].map((i) => ch(i, "DISABLED", "", "")),
+    ],
+  };
+}
+
+export const schema = async () => SCHEMA;
+export const listPorts = async (): Promise<PortInfo[]> => [
+  { port: "/dev/cu.usbmodem1101", label: "WisCore RAK4631 Board (demo)", vid: 0x239a, pid: 0x8029, likely_radio: true },
+  { port: "/dev/cu.usbserial-0001", label: "CP2102 USB to UART (demo)", vid: 0x10c4, pid: 0xea60, likely_radio: true },
+];
+
+export async function connect(t: Target) {
+  const id = t.kind === "serial" ? t.port : `${t.host}:${t.port ?? 4403}`;
+  log(id, "link", `Opening ${id} (demo radio, example data)`);
+  await wait(500);
+  const st = sample(id, radios.size);
+  radios.set(id, st);
+  log(id, "read", "33 settings sections, 8 channel slots, owner — 0.6 s");
+  return { id, state: clone(st) };
+}
+export const read = async (id: string) => {
+  await wait(300);
+  log(id, "read", "Read again — demo radio");
+  return clone(radios.get(id)!);
+};
+export const changes = async (id: string, plan: Plan) => {
+  const st = radios.get(id)!;
+  const full = { owner: plan.owner ?? st.owner, config: { ...st.config, ...plan.config }, module_config: { ...st.module_config, ...plan.module_config }, channels: st.channels.map((c, i) => plan.channels.find((p) => p.index === i) ?? c) };
+  return diffChanges(st, full);
+};
+export async function write(id: string, plan: Plan): Promise<WriteResult> {
+  const st = radios.get(id)!;
+  const ch = await changes(id, plan);
+  log(id, "write", `Begin edit · ${ch.length} change(s)`);
+  await wait(400);
+  if (plan.owner) st.owner = clone(plan.owner);
+  Object.assign(st.config, clone(plan.config));
+  Object.assign(st.module_config, clone(plan.module_config));
+  plan.channels.forEach((c) => (st.channels[c.index as number] = clone(c)));
+  log(id, "write", "Committed. The radio may restart to apply the changes.");
+  await wait(700);
+  log(id, "verify", `Read back ${ch.length} of ${ch.length} changes — matches`);
+  return { written: ch.length, acked: ch.length + 2, verified: true, mismatches: [], after: clone(st) };
+}
+export const disconnect = async (id: string) => void radios.delete(id);
+export const snapshots = async () => [
+  { file: "a/1", node_id: "!a1b2c3d4", label: "Read on the bench", read_at: new Date().toISOString(), name: "Base Camp 1" },
+  { file: "a/0", node_id: "!a1b2c3d4", label: "Before trail trip", read_at: "2026-11-12T18:02:00", name: "Base Camp 1" },
+];
+export const loadSnapshot = async (_f: string) => ({ label: "demo", state: sample("demo", 0) });
+export const firmwarePacks = async (): Promise<Pack[]> => [
+  {
+    root: "demo",
+    source: "built-in",
+    manifest: {
+      id: "meshtastic-2.7.26.54e0d8d-meshcore-1.18.0",
+      created: "2026-11-20T17:00:00+00:00",
+      systems: [
+        { system: "meshtastic", channel: "beta", version: "2.7.26.54e0d8d", license: "GPL-3.0", source_url: "", targets: [
+          { board: "rak4631", name: "rak4631", platform: "nrf52840", files: [{ file: "x.uf2", part: "uf2", size: 812_000, sha256: "" }] },
+          { board: "heltec-v3", name: "heltec-v3", platform: "esp32s3", files: [{ file: "x.factory.bin", part: "factory", size: 2_180_000, sha256: "" }] },
+          { board: "tracker-t1000-e", name: "tracker-t1000-e", platform: "nrf52840", files: [{ file: "y.uf2", part: "uf2", size: 790_000, sha256: "" }] },
+        ] },
+        { system: "meshcore", channel: "release", version: "1.18.0", license: "MIT", source_url: "", targets: [
+          { board: "RAK_4631", role: "companion", variant: "companion_radio_ble", files: [{ file: "z.uf2", part: "uf2", size: 640_000, sha256: "" }] },
+          { board: "heltec_v3", role: "repeater", variant: "repeater", files: [{ file: "z.bin", part: "merged", size: 1_100_000, sha256: "" }] },
+        ] },
+      ],
+    },
+  },
+];
+export function onLog(fn: (l: LogLine) => void) {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+}

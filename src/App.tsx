@@ -1,0 +1,245 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api, inApp, onLog } from "./api";
+import { changes as listChanges, clone, draftOf, isSecretPath, planFor, pretty, setPath } from "./model";
+import { START, sectionGroups, type Group } from "./groups";
+import { GroupView, validate, type Ctx } from "./Editor";
+import { ConnectView, FirmwareView, SnapshotsView } from "./Views";
+import type { Change, Json, LogLine, Obj, Plan, RadioState, Schema, Target, WriteResult } from "./types";
+
+type Tab = "radios" | "program" | "snapshots" | "firmware";
+interface Radio { id: string; read: RadioState; draft: Plan }
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>("radios");
+  const [schema, setSchema] = useState<Schema | null>(null);
+  const [radios, setRadios] = useState<Radio[]>([]);
+  const [cur, setCur] = useState<string>("");
+  const [group, setGroup] = useState<string>("radio");
+  const [query, setQuery] = useState("");
+  const [log, setLog] = useState<LogLine[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [review, setReview] = useState<{ changes: Change[]; result?: WriteResult; error?: string; writing?: boolean } | null>(null);
+
+  useEffect(() => { api.schema().then(setSchema).catch((e) => setError(String(e))); }, []);
+  useEffect(() => onLog((l) => setLog((x) => [...x.slice(-400), l])), []);
+  useEffect(() => { document.getElementById("log-end")?.scrollIntoView({ block: "end" }); }, [log]);
+
+  const radio = radios.find((r) => r.id === cur);
+  const pending = useMemo(() => (radio ? listChanges(radio.read, radio.draft) : []), [radio]);
+
+  const connect = async (t: Target) => {
+    setBusy(true); setError("");
+    try {
+      const { id, state } = await api.connect(t);
+      setRadios((rs) => [...rs.filter((r) => r.id !== id), { id, read: state, draft: draftOf(state) }]);
+      setCur(id); setTab("program");
+    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
+
+  const update = useCallback((fn: (d: Plan) => void) => {
+    setRadios((rs) => rs.map((r) => (r.id === cur ? { ...r, draft: (() => { const d = clone(r.draft); fn(d); return d; })() } : r)));
+  }, [cur]);
+
+  const set: Ctx["set"] = (area, key, path, v) =>
+    update((d) => {
+      if (area === "owner") setPath((d.owner ??= {}) as Obj, path, v);
+      else if (area === "channel") setPath(d.channels[key as number], path, v);
+      else setPath((d[area][key as string] ??= {}) as Obj, path, v);
+    });
+
+  const discard = () => radio && setRadios((rs) => rs.map((r) => (r.id === cur ? { ...r, draft: draftOf(r.read) } : r)));
+  const readAgain = async () => {
+    if (!radio) return;
+    setBusy(true);
+    try { const st = await api.read(radio.id); setRadios((rs) => rs.map((r) => (r.id === cur ? { id: r.id, read: st, draft: draftOf(st) } : r))); }
+    catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
+  const close = async (id: string) => {
+    await api.disconnect(id).catch(() => {});
+    setRadios((rs) => rs.filter((r) => r.id !== id));
+    if (id === cur) { setCur(""); setTab("radios"); }
+  };
+
+  const openReview = async () => {
+    if (!radio) return;
+    const plan = planFor(radio.read, radio.draft);
+    try { setReview({ changes: await api.changes(radio.id, plan) }); }
+    catch (e) { setReview({ changes: pending, error: String(e) }); }
+  };
+  const doWrite = async () => {
+    if (!radio || !review) return;
+    setReview({ ...review, writing: true, error: undefined });
+    try {
+      const res = await api.write(radio.id, planFor(radio.read, radio.draft));
+      if (res.after) { const after = res.after; setRadios((rs) => rs.map((r) => (r.id === cur ? { id: r.id, read: after, draft: draftOf(after) } : r))); }
+      setReview({ ...review, writing: false, result: res });
+    } catch (e) { setReview({ ...review, writing: false, error: String(e) }); }
+  };
+
+  const extra = useMemo(() => radio ? sectionGroups(Object.keys(radio.read.config), Object.keys(radio.read.module_config)) : { config: [], modules: [] }, [radio]);
+  const allGroups: Group[] = [...START, ...extra.config, ...extra.modules];
+  const g = allGroups.find((x) => x.id === group) ?? START[0];
+  const dirty = (x: Group) => pending.some((c) =>
+    x.special === "channels" ? c.path.startsWith("channel[") :
+    x.section ? c.path.startsWith(`${x.section.area}.${x.section.key}.`) :
+    x.picks?.some((p) => c.path === (p.area === "owner" ? `owner.${p.field}` : `${p.area}.${p.section}.${p.field}`)));
+  const invalid = radio && schema ? countInvalid(schema, radio.draft, radio.read) : 0;
+  const owner = radio?.read.owner ?? {};
+  const meta = radio?.read.metadata ?? {};
+  const lora = radio?.read.config.lora ?? {};
+
+  return (
+    <div className="app">
+      <header className="top">
+        <div className="brand"><img src="/icon.svg" alt="" />NOTORYX FORGE</div>
+        <nav className="tabs" aria-label="Workspaces">
+          {(["radios", "program", "snapshots", "firmware"] as Tab[]).map((t) => (
+            <button key={t} className={`tab${tab === t ? " on" : ""}`} onClick={() => setTab(t)} disabled={t === "program" && !radio}>{t[0].toUpperCase() + t.slice(1)}</button>
+          ))}
+        </nav>
+        <span className="sp" />
+        {!inApp && <span className="demo">Demo radio · example data</span>}
+        <span className="off">● Offline · stays on this computer</span>
+      </header>
+
+      <div className="bar">
+        <div className="seg proto" role="group" aria-label="Radio system">
+          <button className="on">Meshtastic</button>
+          <button disabled title="MeshCore programming arrives in a later test build">MeshCore · soon</button>
+        </div>
+        {radios.length > 0 && (
+          <select aria-label="Open radio" value={cur} onChange={(e) => { setCur(e.target.value); setTab("program"); }}>
+            {radios.map((r) => <option key={r.id} value={r.id}>{String(r.read.owner.long_name ?? r.read.node_id)} · {r.id}</option>)}
+          </select>
+        )}
+        <button className="btn" onClick={() => setTab("radios")}>+ Add radio</button>
+        <span className="sp" />
+        {tab === "program" && radio && <>
+          <button className="btn" onClick={discard} disabled={!pending.length}>Discard edits</button>
+          <button className="btn" onClick={readAgain} disabled={busy}>{busy ? "Reading…" : "Read again"}</button>
+          <button className="btn hot" onClick={openReview} disabled={!pending.length || invalid > 0}>
+            {invalid ? `Fix ${invalid} field${invalid === 1 ? "" : "s"} first` : `Review ${pending.length} change${pending.length === 1 ? "" : "s"}`}
+          </button>
+        </>}
+      </div>
+
+      {tab === "radios" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><ConnectView onConnect={connect} busy={busy} error={error} /></div>}
+      {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView /></div>}
+      {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><FirmwareView /></div>}
+      {tab === "program" && radio && schema && (
+        <div className="main">
+          <aside className="bench">
+            <div className="card">
+              <div className="lbl">On the bench</div>
+              <div style={{ fontFamily: "var(--f-head)", fontSize: 17, fontWeight: 600, marginTop: 6 }}>{String(owner.long_name || radio.read.node_id)}</div>
+              <div className="kv">
+                <span>Node</span><span>{radio.read.node_id}</span>
+                <span>Firmware</span><span>{String(meta.firmware_version ?? "—")}</span>
+                <span>Hardware</span><span>{String(meta.hw_model ?? owner.hw_model ?? "—")}</span>
+                <span>Region</span><span>{String(lora.region ?? "—")}</span>
+                <span>Preset</span><span>{String(lora.modem_preset ?? "—").replace(/_/g, " ")}</span>
+                <span>Channels</span><span>{radio.read.channels.filter((c) => c.role !== "DISABLED").length} of {radio.read.channels.length}</span>
+              </div>
+              <div className="row"><button className="btn small" onClick={() => close(radio.id)}>Close radio</button></div>
+            </div>
+            <input type="text" id="find" placeholder="Search every setting" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <nav className="tree" aria-label="Settings">
+              <div className="lbl">Start here</div>
+              {START.map((x) => <NodeBtn key={x.id} g={x} on={x.id === g.id} dirty={dirty(x)} pick={setGroup} />)}
+              <div className="lbl" style={{ marginTop: 10 }}>Radio settings</div>
+              {extra.config.map((x) => <NodeBtn key={x.id} g={x} on={x.id === g.id} dirty={dirty(x)} pick={setGroup} />)}
+              <div className="lbl" style={{ marginTop: 10 }}>Modules</div>
+              {extra.modules.map((x) => <NodeBtn key={x.id} g={x} on={x.id === g.id} dirty={dirty(x)} pick={setGroup} />)}
+            </nav>
+          </aside>
+          <main className="editor">
+            <GroupView c={{ schema, read: radio.read, draft: radio.draft, query, set }} g={g} />
+          </main>
+          <aside className="tray">
+            <div className="lbl">Changes waiting</div>
+            <ChangeList changes={pending} />
+            <div className="card" style={{ background: "var(--ink)" }}>
+              <div className="lbl">Checks</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+                <div className={`check${invalid ? " bad" : ""}`}><i>{invalid ? "!" : "✓"}</i>{invalid ? `${invalid} value(s) out of range` : "Every value within the radio's limits"}</div>
+                <div className="check"><i>✓</i>Hidden fields (Wi-Fi password, private key) go back unchanged</div>
+                <div className="check"><i>✓</i>Written in one transaction, then read back</div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      <div className="log" aria-live="polite" aria-label="Activity">
+        {log.length === 0 && <div><span className="t">--:--:--</span><span>ready</span><span>Nothing has touched a radio yet.</span></div>}
+        {log.map((l, i) => <div key={i}><span className="t">{l.at}</span><span className={`lv-${l.level}`}>{l.level.toUpperCase()}</span><span>{l.msg}</span></div>)}
+        <span id="log-end" />
+      </div>
+
+      {review && radio && (
+        <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="rv-h" onKeyDown={(e) => e.key === "Escape" && !review.writing && setReview(null)}>
+          <div className="modal">
+            <h2 id="rv-h">{review.result ? (review.result.verified ? "Done. The radio matches." : "Written, but not everything stuck") : `Write to ${String(owner.long_name || radio.read.node_id)}?`}</h2>
+            <p className="sub" style={{ margin: "0 0 10px" }}>
+              {review.result ? (review.result.verified ? "A snapshot of the new settings is saved. Earlier snapshots are kept." : "The radio reported different values for the fields below. It may have refused them, or needs a restart.")
+                : "These go in one transaction. Nothing is written until you press Write."}
+            </p>
+            {!review.result && <ChangeList changes={review.changes} />}
+            {review.result && !review.result.verified && <ChangeList changes={review.result.mismatches} label="Radio reports" />}
+            {review.result && (
+              <div className="res">
+                <div><span className="lbl">Messages</span><b>{review.result.written}</b></div>
+                <div><span className="lbl">Read back</span><b>{review.changes.length - review.result.mismatches.length} of {review.changes.length}</b></div>
+                <div className={review.result.verified ? "good" : "poor"}><span className="lbl">Result</span><b>{review.result.verified ? "Matches" : "Check"}</b></div>
+              </div>
+            )}
+            {review.error && <div className="errbox" style={{ marginTop: 10 }}>{review.error}</div>}
+            <div className="row">
+              {!review.result && <button className="btn" disabled={review.writing} onClick={() => setReview(null)}>Cancel</button>}
+              {!review.result && <button className="btn hot" disabled={review.writing || !review.changes.length} onClick={doWrite}>{review.writing ? "Writing and reading back…" : "Write and verify"}</button>}
+              {review.result && <button className="btn" onClick={() => setReview(null)}>Close</button>}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NodeBtn({ g, on, dirty, pick }: { g: Group; on: boolean; dirty: boolean; pick: (id: string) => void }) {
+  return <button className={`node${on ? " on" : ""}`} onClick={() => pick(g.id)}><span>{g.title}</span>{dirty && <span className="dot" aria-label="changed" />}</button>;
+}
+
+function ChangeList({ changes, label = "" }: { changes: Change[]; label?: string }) {
+  if (!changes.length) return <p className="empty">No changes yet. The editor matches what was read from the radio.</p>;
+  const show = (p: string, v: Json) => (isSecretPath(p) && v ? `•••• ${String(v).slice(-4)}` : pretty(v));
+  return (
+    <div className="diff">
+      {changes.map((c) => (
+        <div className="d" key={c.path}>
+          {c.path.split(".").slice(-1)[0].replace(/_/g, " ")}
+          <code>{c.path}</code>
+          <span className="o">{show(c.path, c.from)}</span> → <span className="n">{label ? `${label} ` : ""}{show(c.path, c.to)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function countInvalid(schema: Schema, d: Plan, r: RadioState): number {
+  // Only values you changed are judged: radios often store 0 for "use the default".
+  let n = 0;
+  const walk = (msg: string, o: Obj, was: Obj) => {
+    for (const f of schema.messages[msg] ?? []) {
+      const v = o?.[f.name];
+      const w = was?.[f.name];
+      if (f.kind === "message" && !f.repeated && f.message && v && typeof v === "object") walk(f.message, v as Obj, (w ?? {}) as Obj);
+      else if (v !== undefined && JSON.stringify(v) !== JSON.stringify(w) && validate(f, v)) n++;
+    }
+  };
+  for (const [k, v] of Object.entries(d.config)) walk(schema.sections[`config.${k}`], v, r.config[k] ?? {});
+  for (const [k, v] of Object.entries(d.module_config)) walk(schema.sections[`module_config.${k}`], v, r.module_config[k] ?? {});
+  if (d.owner) walk("User", d.owner, r.owner);
+  return n;
+}

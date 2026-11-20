@@ -1,0 +1,298 @@
+<title>NOTORYX Forge</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: desktop window — top bar, left bench (radio + settings tree), centre editor, right live change tray, bottom activity log. Single dark look by choice. */
+:root{
+  color-scheme:dark;
+  --ink:#0d1117; --steel:#141b23; --plate:#1a232d; --rim:#26323e; --rim2:#33424f;
+  --text:#e6ecf1; --dim:#93a3b1; --faint:#5f6f7c;
+  --molten:#ff7a3d; --molten-bg:#3a1f12; --heat:#f2b84b; --heat-bg:#3a2e14;
+  --cool:#4fd1c5; --cool-bg:#10302e; --bad:#ff6b6b;
+  --f-ui:"Barlow",system-ui,sans-serif; --f-head:"Barlow Semi Condensed","Barlow",system-ui,sans-serif; --f-data:"JetBrains Mono",ui-monospace,Menlo,monospace;
+}
+*{box-sizing:border-box}
+body{background:#080b0f;color:var(--text);font-family:var(--f-ui);font-size:14px;padding-block:24px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.win{max-width:1440px;margin:0 auto;background:var(--ink);border:1px solid var(--rim);border-radius:12px;overflow:hidden}
+.title{display:flex;align-items:center;gap:10px;padding:9px 14px;background:var(--steel);border-bottom:1px solid var(--rim)}
+.dots{display:flex;gap:7px}.dots i{width:12px;height:12px;border-radius:50%;background:var(--rim2);display:block}
+.brand{display:flex;align-items:center;gap:8px;font-family:var(--f-head);font-weight:600;letter-spacing:.04em}
+.brand svg{width:20px;height:20px}
+.tabs{display:flex;gap:2px;margin-left:18px;flex-wrap:wrap}
+.tab{padding:6px 12px;border-radius:6px;color:var(--dim);cursor:pointer;border:0;background:none;font:inherit}
+.tab.on{background:var(--plate);color:var(--text)}
+.sp{flex:1}
+.off{font-size:12px;color:var(--cool);border:1px solid #1f4d49;background:var(--cool-bg);padding:4px 10px;border-radius:20px;white-space:nowrap}
+.link{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--rim);background:var(--steel)}
+.seg{display:flex;border:1px solid var(--rim2);border-radius:7px;overflow:hidden}
+.seg button{background:none;border:0;color:var(--dim);padding:6px 12px;font:inherit;cursor:pointer}
+.seg button.on{background:var(--plate);color:var(--text)}
+.seg.proto button.on{background:var(--molten-bg);color:var(--molten)}
+select,input[type=text],input[type=number]{background:var(--ink);color:var(--text);border:1px solid var(--rim2);border-radius:7px;padding:7px 10px;font:inherit;min-width:0}
+select:focus,input:focus,button:focus-visible{outline:2px solid var(--molten);outline-offset:1px}
+.btn{background:var(--plate);color:var(--text);border:1px solid var(--rim2);border-radius:7px;padding:7px 14px;font:inherit;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--faint)}
+.btn.hot{background:var(--molten);border-color:var(--molten);color:#1b0c04;font-weight:600}
+.btn.hot[data-n="0"]{background:var(--plate);border-color:var(--rim2);color:var(--faint)}
+.grid{display:grid;grid-template-columns:260px minmax(0,1fr) 300px;min-height:640px}
+.bench{border-right:1px solid var(--rim);padding:14px;display:flex;flex-direction:column;gap:14px}
+.card{background:var(--steel);border:1px solid var(--rim);border-radius:10px;padding:12px}
+.lbl{font-family:var(--f-head);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;margin-top:8px;font-size:13px}
+.kv span:nth-child(odd){color:var(--dim)}.kv span:nth-child(even){font-family:var(--f-data);font-size:12px;text-align:right}
+.tree{display:flex;flex-direction:column;gap:2px}
+.node{display:flex;justify-content:space-between;align-items:center;padding:7px 9px;border-radius:7px;color:var(--dim);cursor:pointer;border:0;background:none;font:inherit;text-align:left;width:100%}
+.node:hover{background:var(--steel)}
+.node.on{background:var(--plate);color:var(--text)}
+.node small{font-family:var(--f-data);font-size:11px;color:var(--faint)}
+.node .dot{width:7px;height:7px;border-radius:50%;background:var(--heat);display:none}
+.node.dirty .dot{display:inline-block}
+.search{width:100%}
+main{padding:20px 24px;min-width:0}
+h1{font-family:var(--f-head);font-weight:600;font-size:26px;margin:0;text-wrap:balance}
+.sub{color:var(--dim);margin:4px 0 18px;max-width:65ch}
+.panel[hidden]{display:none}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px 18px}
+.f{display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:9px;border:1px solid transparent}
+.f.chg{border-color:#6a5220;background:var(--heat-bg)}
+.f label{font-weight:500}
+.f .h{font-size:12px;color:var(--faint)}
+.f .was{font-family:var(--f-data);font-size:11px;color:var(--heat);display:none}
+.f.chg .was{display:block}
+.unit{display:flex;gap:6px;align-items:center}.unit input{flex:1}.unit em{font-style:normal;color:var(--faint);font-size:12px}
+.tog{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.sw{width:38px;height:22px;border-radius:12px;background:var(--rim2);position:relative;cursor:pointer;border:0;flex:none}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--dim);transition:left .15s}
+.sw[aria-checked=true]{background:var(--molten-bg)}.sw[aria-checked=true]::after{left:19px;background:var(--molten)}
+.slots{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin-bottom:16px}
+.slot{border:1px solid var(--rim);border-radius:8px;padding:8px 6px;text-align:center;cursor:pointer;background:var(--steel);color:var(--dim);font:inherit}
+.slot b{display:block;font-family:var(--f-data);font-size:11px;color:var(--faint);font-weight:400}
+.slot.used{color:var(--text)}.slot.on{border-color:var(--molten);background:var(--molten-bg)}
+.keyrow{display:flex;gap:6px}.keyrow input{flex:1;font-family:var(--f-data);font-size:12px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12px;padding:5px 10px;border-radius:20px;border:1px solid var(--rim2);background:none;color:var(--dim);cursor:pointer;font-family:inherit}
+.chip.on{border-color:var(--cool);color:var(--cool)}
+.tray{border-left:1px solid var(--rim);padding:14px;display:flex;flex-direction:column;gap:12px;background:var(--steel)}
+.diff{display:flex;flex-direction:column;gap:6px}
+.d{background:var(--ink);border:1px solid var(--rim);border-radius:8px;padding:8px 10px;font-size:13px}
+.d code{font-family:var(--f-data);font-size:11px;color:var(--faint);display:block}
+.d .o{color:var(--bad);text-decoration:line-through;font-family:var(--f-data)}.d .n{color:var(--cool);font-family:var(--f-data)}
+.empty{color:var(--faint);font-size:13px;padding:10px 0}
+.check{font-size:12px;display:flex;gap:6px;align-items:flex-start;color:var(--dim)}
+.check i{font-style:normal;color:var(--cool)}
+.snap{display:flex;flex-direction:column;gap:4px;font-size:12px}
+.snap div{display:flex;justify-content:space-between;color:var(--dim)}.snap span:last-child{font-family:var(--f-data);color:var(--faint)}
+.log{border-top:1px solid var(--rim);background:var(--steel);font-family:var(--f-data);font-size:12px;padding:8px 14px;display:flex;flex-direction:column;gap:3px;max-height:120px;overflow:auto}
+.log div{display:grid;grid-template-columns:72px 70px 1fr;gap:10px;color:var(--dim)}
+.log .t{color:var(--faint)}.log .ok{color:var(--cool)}.log .w{color:var(--heat)}
+.sheet{position:absolute;inset:0;background:rgba(5,8,11,.72);display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
+.sheet[hidden]{display:none}
+.modal{background:var(--steel);border:1px solid var(--rim2);border-radius:12px;width:min(520px,100%);padding:20px}
+.modal h2{font-family:var(--f-head);font-weight:600;margin:0 0 4px;font-size:20px}
+.res{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0}
+.res div{background:var(--ink);border:1px solid var(--rim);border-radius:8px;padding:10px}
+.res b{display:block;font-family:var(--f-data);font-size:18px;margin-top:4px}
+.res .good{border-color:#1f4d49;background:var(--cool-bg)}.res .good b{color:var(--cool)}
+.wrap{position:relative}
+.note{max-width:1440px;margin:12px auto 0;color:var(--faint);font-size:12px}
+@media (max-width:1100px){.grid{grid-template-columns:220px minmax(0,1fr)}.tray{grid-column:1/-1;border-left:0;border-top:1px solid var(--rim)}}
+@media (max-width:720px){.grid{grid-template-columns:1fr}.bench{border-right:0;border-bottom:1px solid var(--rim)}.slots{grid-template-columns:repeat(4,1fr)}.tabs{margin-left:0}.res{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){.sw::after{transition:none}}
+</style>
+
+<div class="win wrap">
+  <div class="title">
+    <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="brand"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 15h16l-2 4H6z" fill="#ff7a3d"/><path d="M7 15V9h10v6" stroke="#93a3b1" stroke-width="1.6"/><path d="M12 3c2 2 2 3.5 0 6-2-2.5-2-4 0-6z" fill="#f2b84b"/></svg>NOTORYX FORGE</div>
+    <nav class="tabs" aria-label="Workspaces">
+      <button class="tab">Radios</button><button class="tab on">Program</button><button class="tab">Snapshots</button><button class="tab">Profiles</button><button class="tab">Firmware</button><button class="tab">Recovery</button>
+    </nav>
+    <span class="sp"></span>
+    <span class="off">● Offline · stays on this computer</span>
+  </div>
+
+  <div class="link">
+    <div class="seg proto" role="group" aria-label="Radio system"><button class="on" id="p-mt">Meshtastic</button><button id="p-mc">MeshCore</button></div>
+    <div class="seg" role="group" aria-label="Connection"><button class="on">USB</button><button>Wi-Fi / TCP</button><button>Bluetooth</button></div>
+    <select id="port" aria-label="Port"><option>usbmodem1101 · RAK4631 (WisBlock)</option><option>usbserial-0001 · Heltec V3</option><option>usbmodem2201 · XIAO ESP32-S3</option></select>
+    <button class="btn" title="Rescan ports">↻ Rescan</button>
+    <span class="sp"></span>
+    <button class="btn" id="readBtn">Read again</button>
+    <button class="btn hot" id="reviewBtn" data-n="0">Review 0 changes</button>
+  </div>
+
+  <div class="grid">
+    <aside class="bench">
+      <div class="card">
+        <div class="lbl">On the bench</div>
+        <div style="font-family:var(--f-head);font-size:17px;font-weight:600;margin-top:6px" id="rname">Base Camp 1</div>
+        <div class="kv">
+          <span>Node</span><span id="rid">!a1b2c3d4</span>
+          <span>Firmware</span><span id="rfw">2.7.15</span>
+          <span>Region</span><span>US · 915 MHz</span>
+          <span>Preset</span><span id="rpre">Long Fast</span>
+          <span>Channels</span><span>2 of 8</span>
+          <span>Battery</span><span>4.11 V · 92%</span>
+        </div>
+      </div>
+      <input type="text" class="search" id="find" placeholder="Search 142 settings (try “hop”)">
+      <div class="tree" id="tree">
+        <div class="lbl" style="margin:4px 0 2px">Start here</div>
+        <button class="node on" data-p="radio"><span>Radio and region</span><span class="dot"></span><small>9</small></button>
+        <button class="node" data-p="chan"><span>Channels and keys</span><span class="dot"></span><small>8 slots</small></button>
+        <button class="node" data-p="id"><span>Name and role</span><span class="dot"></span><small>5</small></button>
+        <div class="lbl" style="margin:10px 0 2px">Everything else</div>
+        <button class="node" data-p="radio"><span>Position and GPS</span><small>13</small></button>
+        <button class="node" data-p="radio"><span>Power</span><small>9</small></button>
+        <button class="node" data-p="radio"><span>Wi-Fi and network</span><small>10</small></button>
+        <button class="node" data-p="radio"><span>Display</span><small>14</small></button>
+        <button class="node" data-p="radio"><span>Bluetooth</span><small>4</small></button>
+        <button class="node" data-p="radio"><span>Security and admin keys</span><small>6</small></button>
+        <button class="node" data-p="radio"><span>Modules</span><small>58</small></button>
+      </div>
+    </aside>
+
+    <main>
+      <section class="panel" id="radio">
+        <div class="lbl">Radio and region</div>
+        <h1>How this radio talks</h1>
+        <p class="sub">Set the region first. It decides which frequencies and power levels are legal, and the other choices follow from it.</p>
+        <div class="fields">
+          <div class="f" data-k="lora.region" data-v="US"><label for="f-region">Region</label>
+            <select id="f-region"><option value="US">United States (US)</option><option value="EU_868">Europe 868</option><option value="ANZ">Australia / NZ</option></select>
+            <span class="h">Required. Sets legal frequency and power.</span><span class="was"></span></div>
+          <div class="f" data-k="lora.preset" data-v="Long Fast"><label for="f-preset">Preset</label>
+            <select id="f-preset"><option>Long Fast</option><option>Long Moderate</option><option>Medium Fast</option><option>Short Turbo</option></select>
+            <span class="h">Every radio on your mesh needs the same one.</span><span class="was"></span></div>
+          <div class="f" data-k="lora.channel_num" data-v="20"><label for="f-slot">Frequency slot</label>
+            <div class="unit"><input type="number" id="f-slot" value="20" min="0" max="104"><em id="mhz">906.875 MHz</em></div>
+            <span class="h">0 picks a slot from the primary channel name.</span><span class="was"></span></div>
+          <div class="f" data-k="lora.hop_limit" data-v="7"><label for="f-hop">Hop limit</label>
+            <div class="unit"><input type="number" id="f-hop" value="7" min="1" max="7"><em>hops</em></div>
+            <span class="h">3 is plenty for most meshes and saves airtime.</span><span class="was"></span></div>
+          <div class="f" data-k="lora.tx_power" data-v="30"><label for="f-tx">Transmit power</label>
+            <div class="unit"><input type="number" id="f-tx" value="30" min="0" max="30"><em>dBm</em></div>
+            <span class="h">0 uses the legal maximum for your region and board.</span><span class="was"></span></div>
+          <div class="f" data-k="lora.tx_enabled" data-v="on"><div class="tog"><label id="l-txen">Transmit enabled</label><button class="sw" role="switch" aria-checked="true" aria-labelledby="l-txen" id="f-txen"></button></div>
+            <span class="h">Turn off while swapping antennas on the bench.</span><span class="was"></span></div>
+        </div>
+      </section>
+
+      <section class="panel" id="chan" hidden>
+        <div class="lbl">Channels and keys</div>
+        <h1>Who can hear you</h1>
+        <p class="sub">Slot 0 is your primary channel. Keys stay on this computer and are never written to exported logs.</p>
+        <div class="slots" id="slots"></div>
+        <div class="fields">
+          <div class="f" data-k="channel[0].name" data-v="Home"><label for="c-name">Channel name</label>
+            <input type="text" id="c-name" value="Home" maxlength="11"><span class="h" id="c-bytes">4 of 11 bytes</span><span class="was"></span></div>
+          <div class="f" data-k="channel[0].psk" data-v="AES-256 · •••• 9F3A"><label for="c-key">Key</label>
+            <div class="keyrow"><input type="text" id="c-key" value="•••••••••••••••••••••••• 9F3A" readonly><button class="btn" id="c-show" title="Show key">Show</button><button class="btn" id="c-copy" title="Copy key">Copy</button></div>
+            <div class="chips" id="c-chips"><button class="chip" data-v="Default (AQ==)">Default</button><button class="chip" data-v="New AES-128">New AES-128</button><button class="chip on" data-v="AES-256 · •••• 9F3A">AES-256</button><button class="chip" data-v="Open (no key)">Open</button></div>
+            <span class="was"></span></div>
+          <div class="f" data-k="channel[0].uplink" data-v="off"><div class="tog"><label id="l-up">Send to MQTT</label><button class="sw" role="switch" aria-checked="false" aria-labelledby="l-up" id="c-up"></button></div><span class="h">Off keeps this channel off the internet.</span><span class="was"></span></div>
+          <div class="f" data-k="channel[0].precision" data-v="32"><label for="c-prec">Position shared</label>
+            <select id="c-prec"><option value="32">Exact</option><option value="16">About 300 m</option><option value="13">About 2.5 km</option><option value="0">Don't share</option></select><span class="h">How precisely your location goes out on this channel.</span><span class="was"></span></div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap"><button class="btn">Share as QR code</button><button class="btn">Copy share link</button><button class="btn">Import a link</button></div>
+      </section>
+
+      <section class="panel" id="id" hidden>
+        <div class="lbl">Name and role</div>
+        <h1>What others see</h1>
+        <p class="sub">Long name shows in node lists. Short name shows on maps and small screens.</p>
+        <div class="fields">
+          <div class="f" data-k="owner.long_name" data-v="Base Camp 1"><label for="i-long">Long name</label><input type="text" id="i-long" value="Base Camp 1" maxlength="39"><span class="was"></span></div>
+          <div class="f" data-k="owner.short_name" data-v="BC1"><label for="i-short">Short name</label><input type="text" id="i-short" value="BC1" maxlength="4"><span class="h">Up to 4 characters.</span><span class="was"></span></div>
+          <div class="f" data-k="device.role" data-v="Client"><label for="i-role">Role</label><select id="i-role"><option>Client</option><option>Client mute</option><option>Router</option><option>Tracker</option></select><span class="h">Use Router only for well-placed fixed nodes.</span><span class="was"></span></div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="tray">
+      <div class="lbl">Changes waiting</div>
+      <div class="diff" id="diff"><div class="empty">No changes yet. The editor matches what was read from the radio at 9:41 AM.</div></div>
+      <div class="card" style="background:var(--ink)">
+        <div class="lbl">Checks</div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px" id="checks">
+          <div class="check"><i>✓</i>Power within US limit</div>
+          <div class="check"><i>✓</i>Preset matches your saved mesh profile</div>
+          <div class="check"><i>✓</i>Hidden fields (Wi-Fi password, private key) go back unchanged</div>
+        </div>
+      </div>
+      <div>
+        <div class="lbl" style="margin-bottom:6px">Snapshots of this radio</div>
+        <div class="snap" id="snaps">
+          <div><span>Read on the bench</span><span>today 9:41</span></div>
+          <div><span>Before trail trip</span><span>Nov 12</span></div>
+          <div><span>First read</span><span>Oct 30</span></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <div class="log" id="log" aria-live="polite">
+    <div><span class="t">09:41:02</span><span class="ok">LINK</span><span>Opened usbmodem1101 at 115200</span></div>
+    <div><span class="t">09:41:05</span><span class="ok">READ</span><span>142 settings, 8 channel slots, owner — 3.2 s. Snapshot saved.</span></div>
+  </div>
+
+  <div class="sheet" id="sheet" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mt">
+      <h2 id="mt">Write to Base Camp 1?</h2>
+      <p class="sub" id="ms" style="margin-bottom:10px">These go in one transaction. If the radio drops off halfway, nothing is applied.</p>
+      <div class="diff" id="mdiff"></div>
+      <div class="res" id="mres" hidden>
+        <div><span class="lbl">Written</span><b id="r1">0</b></div>
+        <div><span class="lbl">Read back</span><b id="r2">0</b></div>
+        <div class="good"><span class="lbl">Result</span><b>Matches</b></div>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+        <button class="btn" id="mcancel">Cancel</button>
+        <button class="btn hot" id="mgo" data-n="1">Write and verify</button>
+      </div>
+    </div>
+  </div>
+</div>
+<p class="note">Mockup with example data. Nothing here talks to a real radio.</p>
+
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const changes=new Map();
+const nice={"lora.region":"Region","lora.preset":"Preset","lora.channel_num":"Frequency slot","lora.hop_limit":"Hop limit","lora.tx_power":"Transmit power","lora.tx_enabled":"Transmit enabled","channel[0].name":"Primary channel name","channel[0].psk":"Primary channel key","channel[0].uplink":"Send to MQTT","channel[0].precision":"Position shared","owner.long_name":"Long name","owner.short_name":"Short name","device.role":"Role"};
+function stamp(){const d=new Date();return d.toTimeString().slice(0,8)}
+function log(tag,msg,cls){const l=$('#log');const r=document.createElement('div');r.innerHTML=`<span class="t">${stamp()}</span><span class="${cls||'ok'}">${tag}</span><span></span>`;r.lastChild.textContent=msg;l.appendChild(r);l.scrollTop=l.scrollHeight}
+function setVal(f,v){const k=f.dataset.k,orig=f.dataset.v;if(String(v)===String(orig)){changes.delete(k);f.classList.remove('chg')}else{changes.set(k,{o:orig,n:String(v)});f.classList.add('chg');f.querySelector('.was').textContent='was '+orig}render()}
+function diffHTML(){return [...changes].map(([k,c])=>`<div class="d">${nice[k]||k}<code>${k}</code><span class="o"></span> → <span class="n"></span></div>`).join('')}
+function fillDiff(el){el.innerHTML=diffHTML();[...changes].forEach(([k,c],i)=>{const d=el.children[i];d.querySelector('.o').textContent=c.o;d.querySelector('.n').textContent=c.n})}
+function render(){const n=changes.size,b=$('#reviewBtn');b.dataset.n=n;b.textContent=`Review ${n} change${n===1?'':'s'}`;
+ const el=$('#diff');if(!n)el.innerHTML='<div class="empty">No changes yet. The editor matches what was read from the radio at 9:41 AM.</div>';else fillDiff(el);
+ $$('.panel').forEach(p=>{const dirty=[...p.querySelectorAll('.f.chg')].length>0;$$(`.node[data-p="${p.id}"]`)[0].classList.toggle('dirty',dirty)});
+ const tx=+$('#f-tx').value,hop=+$('#f-hop').value,c=$('#checks');
+ c.innerHTML=`<div class="check"><i style="color:${tx>30?'var(--bad)':'var(--cool)'}">${tx>30?'!':'✓'}</i>${tx>30?'Power above the US limit (30 dBm)':'Power within US limit'}</div>`+
+ `<div class="check"><i style="color:${hop<1||hop>7?'var(--bad)':'var(--cool)'}">${hop<1||hop>7?'!':'✓'}</i>${hop<1||hop>7?'Hop limit must be 1 to 7':'Hop limit in range'}</div>`+
+ `<div class="check"><i>✓</i>Hidden fields (Wi-Fi password, private key) go back unchanged</div>`}
+$$('.f').forEach(f=>{const c=f.querySelector('input:not([readonly]),select');if(c)c.addEventListener('input',()=>setVal(f,c.tagName==='SELECT'?c.options[c.selectedIndex].text.replace(/ \(.*\)$/,'').replace('United States','US'):c.value))});
+$('#f-region').addEventListener('input',e=>setVal(e.target.closest('.f'),e.target.value));
+$('#c-prec').addEventListener('input',e=>setVal(e.target.closest('.f'),e.target.value));
+$$('.sw').forEach(s=>s.onclick=()=>{const on=s.getAttribute('aria-checked')!=='true';s.setAttribute('aria-checked',on);setVal(s.closest('.f'),on?'on':'off')});
+$('#f-slot').addEventListener('input',e=>{const n=+e.target.value;$('#mhz').textContent=n?(902.125+0.25*(n-1)).toFixed(3)+' MHz':'from channel name'});
+$('#c-name').addEventListener('input',e=>{$('#c-bytes').textContent=new TextEncoder().encode(e.target.value).length+' of 11 bytes'});
+$$('#c-chips .chip').forEach(ch=>ch.onclick=()=>{$$('#c-chips .chip').forEach(x=>x.classList.remove('on'));ch.classList.add('on');const v=ch.dataset.v;$('#c-key').value=v.startsWith('AES')?'•••••••••••••••••••••••• 9F3A':v.startsWith('New')?'•••••••••••••••• 41C7':v.startsWith('Default')?'AQ==':'(none)';setVal(ch.closest('.f'),v)});
+let shown=false;$('#c-show').onclick=()=>{shown=!shown;$('#c-show').textContent=shown?'Hide':'Show';if($('#c-key').value.includes('•')||shown)$('#c-key').value=shown?'8c2e…example…9F3A':'•••••••••••••••••••••••• 9F3A'};
+$('#c-copy').onclick=()=>log('KEY','Key copied to clipboard (not logged)');
+const slots=['Home','Trail','','','','','',''];$('#slots').innerHTML=slots.map((s,i)=>`<button class="slot ${s?'used':''} ${i===0?'on':''}"><b>${i}</b>${s||'empty'}</button>`).join('');
+$$('.node').forEach(n=>n.onclick=()=>{$$('.node').forEach(x=>x.classList.remove('on'));n.classList.add('on');$$('.panel').forEach(p=>p.hidden=p.id!==n.dataset.p)});
+$('#find').addEventListener('input',e=>{const q=e.target.value.toLowerCase();$$('.f').forEach(f=>f.style.opacity=!q||f.textContent.toLowerCase().includes(q)?1:.25);if(q.includes('hop')||q.includes('power')||q.includes('region')){$$('.node')[0].click()}else if(q.includes('key')||q.includes('mqtt')){$$('.node')[1].click()}});
+$('#p-mc').onclick=()=>{$('#p-mc').classList.add('on');$('#p-mt').classList.remove('on');$('#rid').textContent='companion';$('#rfw').textContent='1.10';$('#rpre').textContent='USA / Canada';log('MODE','Switched to MeshCore (mockup shows Meshtastic fields)','w')};
+$('#p-mt').onclick=()=>{$('#p-mt').classList.add('on');$('#p-mc').classList.remove('on');$('#rid').textContent='!a1b2c3d4';$('#rfw').textContent='2.7.15';$('#rpre').textContent='Long Fast'};
+$('#readBtn').onclick=()=>log('READ','142 settings read again — no differences from the editor');
+$('#reviewBtn').onclick=()=>{if(!changes.size){log('REVIEW','Nothing to review yet — change a setting first','w');return}
+ fillDiff($('#mdiff'));$('#mres').hidden=true;$('#mt').textContent='Write to Base Camp 1?';$('#ms').textContent='These go in one transaction. If the radio drops off halfway, nothing is applied.';$('#mgo').textContent='Write and verify';$('#mgo').hidden=false;$('#mcancel').textContent='Cancel';$('#sheet').hidden=false;$('#mgo').focus()};
+$('#mcancel').onclick=()=>{$('#sheet').hidden=true};
+$('#mgo').onclick=()=>{const n=changes.size;log('WRITE',`Begin edit · ${n} change${n===1?'':'s'} · commit`);log('REBOOT','Radio restarted, back in 11 s','w');log('VERIFY',`Read back ${n} of ${n} — matches`);
+ $('#r1').textContent=n;$('#r2').textContent=n+' of '+n;$('#mres').hidden=false;$('#mt').textContent='Done. The radio matches.';$('#ms').textContent='Snapshot "After edit" saved. Undo puts the old settings back.';$('#mgo').hidden=true;$('#mcancel').textContent='Close';
+ $$('.f.chg').forEach(f=>{const k=f.dataset.k;f.dataset.v=changes.get(k).n;f.classList.remove('chg')});changes.clear();render();
+ const s=document.createElement('div');s.innerHTML='<span>After edit</span><span>just now</span>';$('#snaps').prepend(s)};
+document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#sheet').hidden=true});
+render();
+</script>

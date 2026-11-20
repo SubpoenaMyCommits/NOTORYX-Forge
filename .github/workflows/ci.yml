@@ -1,0 +1,37 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux libraries for Tauri and serial ports
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libudev-dev
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci
+      - name: Type check and build the UI
+        run: npm run build
+      - name: UI tests
+        run: npm test
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Editor schema matches the protobufs
+        run: |
+          cargo run -q --manifest-path src-tauri/Cargo.toml --example dump_schema > /tmp/schema.json
+          python3 -c "import json,sys; a=json.load(open('/tmp/schema.json')); b=json.load(open('src/demo/schema.json')); sys.exit(0 if a==b else 'src/demo/schema.json is stale: run the dump_schema example')"
+      - name: Firmware pack builder parses
+        run: python3 -I -m py_compile tools/build_firmware_pack.py
