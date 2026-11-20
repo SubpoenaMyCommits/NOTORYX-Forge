@@ -4,6 +4,7 @@ import { changes as listChanges, clone, draftOf, isSecretPath, planFor, pretty, 
 import { START, sectionGroups, type Group } from "./groups";
 import { GroupView, validate, type Ctx } from "./Editor";
 import { ConnectView, FirmwareView, SnapshotsView } from "./Views";
+import { LookPicker } from "./Looks";
 import type { Change, Json, LogLine, Obj, Plan, RadioState, Schema, Target, WriteResult } from "./types";
 
 type Tab = "radios" | "program" | "snapshots" | "firmware";
@@ -99,6 +100,7 @@ export default function App() {
           ))}
         </nav>
         <span className="sp" />
+        <LookPicker />
         {!inApp && <span className="demo">Demo radio · example data</span>}
         <span className="off">● Offline · stays on this computer</span>
       </header>
