@@ -6,7 +6,8 @@ Plug a radio in over USB (or point Forge at its IP address) and read, edit and w
 every setting with no internet, no account and no cloud. Each change is shown for
 review before it is written and read back afterwards to prove the radio kept it.
 
-- Program one radio at a time, with each USB radio on its own connection. Team kits (Tech1…Tech5 with shared channels and keys) are coming.
+- Program one radio at a time, with each USB radio on its own connection.
+- Team kits: set up Tech1…Tech5 with the same channels, fresh shared keys and the same radio settings, each radio reviewed and read back. In main and checked on hardware (write and restore); it ships in test.2.
 - Ships with the latest Meshtastic Beta and MeshCore release firmware for every board, ready offline.
 - Snapshots of every radio you read, with compare and restore.
 - Mac (Intel + Apple Silicon), Windows, Linux and Raspberry Pi.
