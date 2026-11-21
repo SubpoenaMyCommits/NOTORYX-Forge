@@ -8,6 +8,7 @@ import { LookPicker } from "./Looks";
 import { ChangeList } from "./ChangeList";
 import { TeamView } from "./Team";
 import { newKit, type Kit } from "./kit";
+import { McBar, McProgram, McReview, McTeam, useMeshCore } from "./MeshCore";
 import type { Change, LogLine, Obj, Plan, RadioState, Schema, Target, WriteResult } from "./types";
 
 type Tab = "radios" | "program" | "team" | "snapshots" | "firmware";
@@ -27,6 +28,11 @@ export default function App() {
   const [kit, setKit] = useState<Kit>(newKit);
   const [kitNums, setKitNums] = useState<Record<string, number>>({});
   const [opening, setOpening] = useState(false);
+  const [system, setSystem] = useState<"meshtastic" | "meshcore">(() => { try { return localStorage.getItem("forge.system") === "meshcore" ? "meshcore" : "meshtastic"; } catch { return "meshtastic"; } });
+  const mc = useMeshCore();
+  const [mcReview, setMcReview] = useState(false);
+  const pickSystem = (s: "meshtastic" | "meshcore") => { setSystem(s); try { localStorage.setItem("forge.system", s); } catch { /* private window */ } };
+  const isMc = system === "meshcore";
   const [review, setReview] = useState<{ changes: Change[]; result?: WriteResult; error?: string; writing?: boolean } | null>(null);
 
   useEffect(() => { api.schema().then(setSchema).catch((e) => setError(String(e))); }, []);
@@ -37,6 +43,7 @@ export default function App() {
   const pending = useMemo(() => (radio ? listChanges(radio.read, radio.draft) : []), [radio]);
 
   const connect = async (t: Target) => {
+    if (isMc) { if (await mc.connect(t)) setTab("program"); return; }
     setBusy(true); setError("");
     try {
       const { id, state } = await api.connect(t);
@@ -126,7 +133,7 @@ export default function App() {
         <div className="brand"><img src="/icon.png" alt="" />NOTORYX FORGE<span className="ver" title="Forge version">{__FORGE_VERSION__}</span></div>
         <nav className="tabs" aria-label="Workspaces">
           {(["radios", "program", "team", "snapshots", "firmware"] as Tab[]).map((t) => (
-            <button key={t} className={`tab${tab === t ? " on" : ""}`} onClick={() => setTab(t)} disabled={t === "program" && !radio}>{t === "team" ? "Team kit" : t[0].toUpperCase() + t.slice(1)}</button>
+            <button key={t} className={`tab${tab === t ? " on" : ""}`} onClick={() => setTab(t)} disabled={t === "program" && !(isMc ? mc.radio : radio)}>{t === "team" ? "Team kit" : t[0].toUpperCase() + t.slice(1)}</button>
           ))}
         </nav>
         <span className="sp" />
@@ -137,17 +144,23 @@ export default function App() {
 
       <div className="bar">
         <div className="seg proto" role="group" aria-label="Radio system">
-          <button className="on">Meshtastic</button>
-          <button disabled title="MeshCore programming arrives in a later test build">MeshCore · soon</button>
+          <button className={isMc ? "" : "on"} aria-pressed={!isMc} onClick={() => pickSystem("meshtastic")}>Meshtastic</button>
+          <button className={isMc ? "on" : ""} aria-pressed={isMc} onClick={() => pickSystem("meshcore")}>MeshCore</button>
         </div>
-        {radios.length > 0 && (
+        {isMc && mc.radios.length > 0 && (
+          <select aria-label="Open MeshCore radio" value={mc.cur} onChange={(e) => { mc.setCur(e.target.value); setTab("program"); }}>
+            {mc.radios.map((r) => <option key={r.id} value={r.id}>{r.read.settings.name || r.read.node_id} · {r.id}</option>)}
+          </select>
+        )}
+        {!isMc && radios.length > 0 && (
           <select aria-label="Open radio" value={cur} onChange={(e) => { setCur(e.target.value); setTab("program"); }}>
             {radios.map((r) => <option key={r.id} value={r.id}>{String(r.read.owner.long_name ?? r.read.node_id)} · {r.id}</option>)}
           </select>
         )}
         <button className="btn" onClick={() => setTab("radios")}>+ Add radio</button>
         <span className="sp" />
-        {tab === "program" && radio && <>
+        {tab === "program" && isMc && <McBar mc={mc} onReview={() => setMcReview(true)} />}
+        {tab === "program" && !isMc && radio && <>
           <button className="btn" onClick={discard} disabled={!pending.length}>Discard edits</button>
           <button className="btn" onClick={readAgain} disabled={busy}>{busy ? "Reading…" : "Read again"}</button>
           <button className="btn hot" onClick={openReview} disabled={!pending.length || invalid > 0}>
@@ -156,17 +169,20 @@ export default function App() {
         </>}
       </div>
 
-      {tab === "radios" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><ConnectView onConnect={connect} busy={busy} error={error}
-          open={Object.fromEntries(radios.map((r) => [r.id, String(r.read.owner.long_name ?? r.read.node_id)]))}
-          onShow={(id) => { setCur(id); setTab("program"); }} /></div>}
-      {tab === "team" && schema && <div className="main" style={{ gridTemplateColumns: "1fr" }}>
+      {tab === "radios" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><ConnectView system={system} onConnect={connect} busy={isMc ? mc.busy : busy} error={isMc ? mc.error : error}
+          open={Object.fromEntries([...radios.map((r) => [r.id, String(r.read.owner.long_name ?? r.read.node_id)]), ...mc.radios.map((r) => [r.id, `${r.read.settings.name || r.read.node_id} (MeshCore)`])])}
+          onShow={(id) => { const m = mc.radios.some((r) => r.id === id); pickSystem(m ? "meshcore" : "meshtastic"); if (m) mc.setCur(id); else setCur(id); setTab("program"); }} /></div>}
+      {tab === "team" && isMc && <div className="main" style={{ gridTemplateColumns: "1fr" }}><McTeam mc={mc} skipPorts={radios.map((r) => r.id)} /></div>}
+      {tab === "program" && isMc && mc.radio && <McProgram mc={mc} />}
+      {tab === "program" && isMc && !mc.radio && <div className="main" style={{ gridTemplateColumns: "1fr" }}><div className="page"><p className="sub">No MeshCore radio is open. Open one on the Radios tab.</p></div></div>}
+      {tab === "team" && !isMc && schema && <div className="main" style={{ gridTemplateColumns: "1fr" }}>
         <TeamView schema={schema} members={radios} nums={kitNums} setNums={setKitNums} kit={kit} setKit={setKit}
           onWritten={written} onOpenAll={openAll} opening={opening} />
         {error && <div className="page" style={{ paddingTop: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div></div>}
       </div>}
       {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView /></div>}
       {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><FirmwareView /></div>}
-      {tab === "program" && radio && schema && (
+      {tab === "program" && !isMc && radio && schema && (
         <div className="main">
           <aside className="bench">
             <div className="card">
@@ -216,6 +232,7 @@ export default function App() {
         <span id="log-end" />
       </div>
 
+      {mcReview && isMc && mc.radio && <McReview mc={mc} onClose={() => setMcReview(false)} />}
       {review && radio && (
         <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="rv-h" onKeyDown={(e) => e.key === "Escape" && !review.writing && setReview(null)}>
           <div className="modal">

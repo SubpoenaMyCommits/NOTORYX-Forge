@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, inApp, pickFile } from "./api";
-import type { FirmwareTarget, Pack, PortInfo, SnapshotEntry, Target, Uf2Drive } from "./types";
+import type { BleRadio, FirmwareTarget, Pack, PortInfo, SnapshotEntry, Target, Uf2Drive } from "./types";
 import { EspFlashSheet } from "./Flash";
 
 /** Boards Forge doesn't flash over serial yet. */
@@ -22,7 +22,8 @@ function lastNames(): Record<string, string> {
   try { return JSON.parse(localStorage.getItem(NAMES_KEY) ?? "{}"); } catch { return {}; }
 }
 
-export function ConnectView({ onConnect, onShow, open, busy, error }: {
+export function ConnectView({ system = "meshtastic", onConnect, onShow, open, busy, error }: {
+  system?: "meshtastic" | "meshcore";
   onConnect: (t: Target) => void;
   onShow: (id: string) => void;
   open: Record<string, string>;
@@ -32,6 +33,11 @@ export function ConnectView({ onConnect, onShow, open, busy, error }: {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const last = useMemo(lastNames, [open]);
   const [host, setHost] = useState("");
+  const [ble, setBle] = useState<BleRadio[] | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [bleErr, setBleErr] = useState("");
+  const bleScan = () => { setScanning(true); setBleErr(""); api.bleScan(6).then(setBle).catch((e) => { setBle([]); setBleErr(String(e)); }).finally(() => setScanning(false)); };
+  const bleShown = (ble ?? []).filter((b) => b.system === system);
   const scan = () => api.listPorts().then(setPorts).catch(() => setPorts([]));
   useEffect(() => { scan(); }, []);
   return (
@@ -40,7 +46,9 @@ export function ConnectView({ onConnect, onShow, open, busy, error }: {
         <div>
           <div className="lbl">Radios</div>
           <h1>Plug in a radio</h1>
-          <p className="sub">Connect a Meshtastic radio by USB cable, or enter the IP address of one on your Wi-Fi. Forge reads every setting and saves a snapshot before you change anything. You can open several radios at once.</p>
+          <p className="sub">{system === "meshcore"
+            ? "Connect a MeshCore radio by USB cable: companion, repeater or room server. Forge works out which firmware it runs, reads every setting and saves a snapshot before you change anything. Wi-Fi companion radios can be reached by IP address."
+            : "Connect a Meshtastic radio by USB cable, or enter the IP address of one on your Wi-Fi. Forge reads every setting and saves a snapshot before you change anything. You can open several radios at once."}</p>
         </div>
         {error && <div className="errbox">{error}</div>}
         <div className="ports">
@@ -70,12 +78,34 @@ export function ConnectView({ onConnect, onShow, open, busy, error }: {
         </div>
         <div className="card">
           <div className="lbl">Wi-Fi or Ethernet radio</div>
-          <form className="row" style={{ justifyContent: "flex-start" }} onSubmit={(e) => { e.preventDefault(); if (host.trim()) onConnect({ kind: "tcp", host: host.trim(), port: null }); }}>
+          <form className="row" style={{ justifyContent: "flex-start" }} onSubmit={(e) => { e.preventDefault(); const [h, pt] = host.trim().split(":"); if (h) onConnect({ kind: "tcp", host: h, port: pt ? Number(pt) : system === "meshcore" ? 5000 : null }); }}>
             <input type="text" id="tcp-host" placeholder="192.168.1.50" value={host} onChange={(e) => setHost(e.target.value)} style={{ flex: 1 }} />
             <button className="btn" disabled={busy || !host.trim()}>Connect</button>
           </form>
         </div>
-        <div className="banner">MeshCore radios come in a later test build. Firmware for both is already in the Firmware tab.</div>
+        <div className="card">
+          <div className="row" style={{ justifyContent: "space-between", marginTop: 0 }}>
+            <div className="lbl">Bluetooth radio</div>
+            <button className="btn small" onClick={bleScan} disabled={scanning || busy}>{scanning ? "Looking…" : ble ? "Look again" : "Look for Bluetooth radios"}</button>
+          </div>
+          {bleErr && <div className="errbox" style={{ marginTop: 8 }}>{bleErr}</div>}
+          {ble && !bleShown.length && !bleErr && <p className="empty">No {system === "meshcore" ? "MeshCore" : "Meshtastic"} radios heard. Make sure Bluetooth is on in the radio and it isn't connected to a phone.</p>}
+          <div className="ports" style={{ marginTop: 8 }}>
+            {bleShown.map((b) => {
+              const label = `${b.name} (Bluetooth ${b.id.slice(-5)})`;
+              const isOpen = Object.keys(open).some((k) => k === label || k === b.name);
+              return (
+                <div className={`port${isOpen ? " open" : ""}`} key={b.id}>
+                  <div><div><b>{b.name}</b>{isOpen && <span className="pill cool" style={{ marginLeft: 8 }}>● open</span>}</div><small>{b.rssi != null ? `${b.rssi} dBm signal` : "signal unknown"}</small></div>
+                  {isOpen ? <button className="btn" onClick={() => onShow(Object.keys(open).find((k) => k === label || k === b.name)!)}>Show settings</button>
+                    : <button className="btn" disabled={busy} onClick={() => onConnect({ kind: "ble", id: b.id, name: b.name })}>{busy ? "Reading…" : "Connect and read"}</button>}
+                </div>
+              );
+            })}
+          </div>
+          <p className="sub" style={{ marginTop: 8 }}>The first time, your computer asks for the radio's PIN: it's shown on the radio's screen, or 123456 on radios without one, unless you changed it.</p>
+        </div>
+        <p className="sub">{system === "meshcore" ? "MeshCore Wi-Fi companions listen on port 5000; add :port to use another." : "Meshtastic radios listen on port 4403; add :port to use another."} Switch between Meshtastic and MeshCore at the top.</p>
       </div>
     </div>
   );

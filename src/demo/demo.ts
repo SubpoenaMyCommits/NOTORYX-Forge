@@ -67,7 +67,7 @@ export const listPorts = async (): Promise<PortInfo[]> => [
 ];
 
 export async function connect(t: Target) {
-  const id = t.kind === "serial" ? t.port : `${t.host}:${t.port ?? 4403}`;
+  const id = t.kind === "serial" ? t.port : t.kind === "ble" ? t.name : `${t.host}:${t.port ?? 4403}`;
   log(id, "link", `Opening ${id} (demo radio, example data)`);
   await wait(500);
   const st = sample(id, radios.size);
@@ -164,4 +164,48 @@ export async function espFlash(mode: EspMode): Promise<EspResult> {
   emit({ stage: "restarting", step: steps, steps, done: 0, total: 0 });
   await wait(400);
   return { chip: "esp32s3", flash_bytes: 8 << 20, mac: "aa:bb:cc:00:11:22", written: steps };
+}
+
+// A demo MeshCore companion radio.
+import type { McPlan, McState, McWriteResult } from "../mc";
+const mcRadios = new Map<string, McState>();
+const mcSample = (n: number): McState => ({
+  kind: n === 1 ? "repeater" : "companion", read_at: new Date().toISOString(), node_id: n === 1 ? "c0ffee01" : "75b1f104",
+  public_key: n === 1 ? "c0ffee01" + "0".repeat(56) : "75b1f104" + "0".repeat(56), firmware: "v1.18.0-81dbae5", build_date: "15-Oct-2026",
+  board: "Heltec V3 (demo)", protocol: 14, max_channels: 8, lat: 0, lon: 0, ble_pin: 0, max_tx: 22,
+  settings: n === 1
+    ? { name: "Ridge Rptr", radio: "910.5250244,62.5,7,5", tx: "22", af: "1.0", rxdelay: "0.0", txdelay: "0.5", "direct.txdelay": "0.2", "multi.acks": "0", "path.hash.mode": "0",
+        repeat: "on", "advert.interval": "120", "flood.advert.interval": "12", "flood.max": "64", "owner.info": "", "loop.detect": "off", "allow.read.only": "off", "guest.password": "", role: "repeater", lat: "0.0", lon: "0.0" }
+    : { name: "75B1F104", radio: "910.5250244,62.5,7,5", tx: "22", af: "1.0", rxdelay: "0.0", txdelay: "0.5", "direct.txdelay": "0.2", "multi.acks": "0", "path.hash.mode": "0", "tz.offset": "0" },
+  channels: n === 1 ? [] : [{ index: 0, name: "Public", secret: "izOH6cXN6mrJ5e26oRXNcg==" }, ...[1, 2, 3, 4, 5, 6, 7].map((i) => ({ index: i, name: "", secret: "AAAAAAAAAAAAAAAAAAAAAA==" }))],
+});
+export async function mcConnect(t: Target) {
+  const id = t.kind === "serial" ? t.port : t.kind === "ble" ? t.name : `${t.host}:${t.port ?? 5000}`;
+  log(id, "link", `Opening ${id} (MeshCore)`);
+  await wait(700);
+  const st = mcSample(id.includes("usbserial") ? 1 : 0);
+  mcRadios.set(id, st);
+  log(id, "read", `MeshCore ${st.kind}: ${Object.keys(st.settings).length} settings, ${st.channels.length} channels — 0.7 s`);
+  return { id, state: clone(st) };
+}
+export const mcRead = async (id: string) => clone(mcRadios.get(id)!);
+export async function mcWrite(id: string, plan: McPlan): Promise<McWriteResult> {
+  const st = mcRadios.get(id)!;
+  await wait(600);
+  Object.assign(st.settings, plan.settings);
+  for (const c of plan.channels) { const i = st.channels.findIndex((x) => x.index === c.index); if (i >= 0) st.channels[i] = { ...c }; }
+  if (plan.lat != null) { st.lat = plan.lat; st.lon = plan.lon; }
+  if (plan.ble_pin != null) st.ble_pin = plan.ble_pin;
+  const n = Object.keys(plan.settings).length + plan.channels.length;
+  log(id, "verify", `Read back ${n} of ${n} changes — matches`);
+  return { written: n, verified: true, mismatches: [], after: clone(st), restarted: "radio" in plan.settings };
+}
+export const mcDisconnect = async (id: string) => void mcRadios.delete(id);
+
+export async function bleScan() {
+  await wait(1200);
+  return [
+    { id: "demo-ble-1", name: "Meshtastic_5a70 (demo)", rssi: -58, system: "meshtastic" as const },
+    { id: "demo-ble-2", name: "MeshCore-Trail (demo)", rssi: -71, system: "meshcore" as const },
+  ];
 }

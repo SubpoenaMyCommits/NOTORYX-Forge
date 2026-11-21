@@ -10,6 +10,11 @@
 //!       Reads the radio and saves its full state (keys included) to a private file.
 //!   cargo run --example forge_cli -- apply <port> <plan.json> [--yes]
 //!       Writes a plan made by the app's logic (for example a team kit), then reads back.
+//!   cargo run --example forge_cli -- mc-read <port>                  (MeshCore, read-only)
+//!   cargo run --example forge_cli -- mc-snap <port> <out.json>       (MeshCore, keys included, private file)
+//!   cargo run --example forge_cli -- mc-apply <port> <plan.json> [--yes]
+//!   cargo run --example forge_cli -- ble-scan [seconds]              (lists nearby radios; sends nothing)
+//!   Any <port> may also be ble:<id> for a radio found by ble-scan.
 //!   cargo run --example forge_cli -- esp-info <port>                 (chip and flash size)
 //!   cargo run --example forge_cli -- esp-backup <port> <out.bin>     (whole flash, private file)
 //!   cargo run --example forge_cli -- esp-restore <port> <backup.bin> --yes
@@ -24,6 +29,9 @@ use forge_lib::meshtastic::{Plan, Session};
 use serde_json::Value;
 
 fn target(s: &str) -> Target {
+    if let Some(id) = s.strip_prefix("ble:") {
+        return Target::Ble { id: id.into(), name: "Bluetooth radio".into() };
+    }
     if s.starts_with('/') || s.starts_with("COM") {
         Target::Serial { port: s.into() }
     } else {
@@ -184,6 +192,60 @@ fn main() -> anyhow::Result<()> {
                 println!("MISMATCH {} : radio has {} wanted {}", m.path, m.from, m.to);
             }
             s.close();
+        }
+        Some("mc-read") => {
+            let mut s = forge_lib::meshcore::McSession::new(target(&args[1]));
+            let st = s.read(&log)?;
+            println!("{} node {} fw {} ({}) board {} protocol {}", st.kind, st.node_id, st.firmware, st.build_date, st.board, st.protocol);
+            for (k, v) in &st.settings {
+                let hide = forge_lib::meshcore::key(k).is_some_and(|d| d.secret);
+                println!("  {k} = {}", if hide { "<hidden>" } else { v });
+            }
+            for c in &st.channels {
+                println!("  channel {} {:?} key <hidden>", c.index, c.name);
+            }
+            if st.kind == "companion" {
+                println!("  max channels {}, max tx {:?}, pin set {}", st.max_channels, st.max_tx, st.ble_pin.is_some_and(|p| p != 0));
+            }
+        }
+        Some("mc-snap") => {
+            let mut s = forge_lib::meshcore::McSession::new(target(&args[1]));
+            let st = s.read(&log)?;
+            let out = std::path::Path::new(&args[2]);
+            let tmp = out.with_extension("tmp");
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&st)?)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            }
+            std::fs::rename(&tmp, out)?;
+            println!("saved {} ({} {})", out.display(), st.kind, st.node_id);
+        }
+        Some("mc-apply") => {
+            let plan: forge_lib::meshcore::McPlan = serde_json::from_str(&std::fs::read_to_string(&args[2])?)?;
+            let mut s = forge_lib::meshcore::McSession::new(target(&args[1]));
+            s.read(&log)?;
+            let changes = s.changes(&plan)?;
+            for c in &changes {
+                println!("change {} : {} -> {}", c.path, c.from, c.to);
+            }
+            println!("{} change(s)", changes.len());
+            if !args.iter().any(|a| a == "--yes") {
+                println!("Dry run: nothing written. Add --yes to write this plan.");
+                return Ok(());
+            }
+            let r = s.write(&plan, &log)?;
+            println!("written {}, verified {}, restarted {}", r.written, r.verified, r.restarted);
+            for m in &r.mismatches {
+                println!("MISMATCH {} : radio has {} wanted {}", m.path, m.from, m.to);
+            }
+        }
+        Some("ble-scan") => {
+            let secs: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(6);
+            for r in forge_lib::ble::scan(secs)? {
+                println!("{}  {:?}  {}  rssi {:?}", r.system, r.name, r.id, r.rssi);
+            }
         }
         Some("esp-info") => {
             let r = forge_lib::esp::identify(&args[1])?;

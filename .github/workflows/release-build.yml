@@ -54,7 +54,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libudev-dev xdg-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libudev-dev libdbus-1-dev pkg-config xdg-utils
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
@@ -75,6 +75,47 @@ jobs:
           python3 -c "import zipfile; zipfile.ZipFile('pack/NOTORYX-Forge-firmware-pack.zip').extractall('src-tauri')"
           ls src-tauri/firmware | head
           echo 'TAURI_EXTRA={"bundle":{"resources":{"firmware/":"firmware/"}}}' >> "$GITHUB_ENV"
+      # Signing switches on by itself once the secrets in docs/SIGNING.md are set.
+      # Without them, builds are unsigned exactly as before.
+      - name: Mac signing and notarizing (when set up)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_SIGNING_IDENTITY" ]; then echo "Not set up: the Mac app stays unsigned."; exit 0; fi
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            echo "$v=${!v}" >> "$GITHUB_ENV"
+          done
+          echo "The Mac app will be signed with a Developer ID and notarized."
+      - name: Windows signing (when set up)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          TS_ENDPOINT: ${{ vars.TRUSTED_SIGNING_ENDPOINT }}
+          TS_ACCOUNT: ${{ vars.TRUSTED_SIGNING_ACCOUNT }}
+          TS_PROFILE: ${{ vars.TRUSTED_SIGNING_PROFILE }}
+        run: |
+          if [ -z "$AZURE_CLIENT_ID" ] || [ -z "$TS_ACCOUNT" ]; then echo "Not set up: the Windows installer stays unsigned."; exit 0; fi
+          cargo install artifact-signing-cli --locked --version 0.12.0
+          for v in AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_TENANT_ID; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+          python3 - <<'PY'
+          import json, os
+          extra = json.loads(os.environ.get("TAURI_EXTRA") or "{}")
+          cmd = f'artifact-signing-cli -e {os.environ["TS_ENDPOINT"]} -a {os.environ["TS_ACCOUNT"]} -c {os.environ["TS_PROFILE"]} -d "NOTORYX Forge" %1'
+          extra.setdefault("bundle", {}).setdefault("windows", {})["signCommand"] = cmd
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write("TAURI_EXTRA=" + json.dumps(extra) + "\n")
+          PY
+          echo "The Windows installer will be signed with Azure Artifact Signing."
       - name: Build
         shell: bash
         run: |

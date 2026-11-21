@@ -3,9 +3,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  Change, EspMode, EspPlan, EspProgress, EspResult, FirmwareTarget, LogLine, Pack, Plan, PortInfo, RadioState, Schema, SnapshotEntry, Target, Uf2Drive, WriteResult,
+  BleRadio, Change, EspMode, EspPlan, EspProgress, EspResult, FirmwareTarget, LogLine, Pack, Plan, PortInfo, RadioState, Schema, SnapshotEntry, Target, Uf2Drive, WriteResult,
 } from "./types";
 import * as demo from "./demo/demo";
+import type { McPlan, McState, McWriteResult } from "./mc";
 
 export const inApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -32,6 +33,12 @@ export const api = {
   espIdentify: (port: string): Promise<EspResult> => (inApp ? invoke("esp_identify", { port }) : demo.espIdentify(port)),
   espFlash: (packRoot: string, port: string, system: string, target: FirmwareTarget, platform: string, mode: EspMode): Promise<EspResult> =>
     inApp ? invoke("esp_flash", { packRoot, port, system, target, platform, mode }) : demo.espFlash(mode),
+  bleScan: (secs = 5): Promise<BleRadio[]> => (inApp ? invoke("ble_scan", { secs }) : demo.bleScan()),
+  mcConnect: (target: Target): Promise<{ id: string; state: McState }> => (inApp ? invoke("mc_connect", { target }) : demo.mcConnect(target)),
+  mcRead: (id: string): Promise<McState> => (inApp ? invoke("mc_read", { id }) : demo.mcRead(id)),
+  mcChanges: (id: string, plan: McPlan): Promise<Change[]> => (inApp ? invoke("mc_changes", { id, plan }) : Promise.resolve([])),
+  mcWrite: (id: string, plan: McPlan): Promise<McWriteResult> => (inApp ? invoke("mc_write", { id, plan }) : demo.mcWrite(id, plan)),
+  mcDisconnect: (id: string): Promise<void> => (inApp ? invoke("mc_disconnect", { id }) : demo.mcDisconnect(id)),
   kitSave: (path: string, text: string): Promise<void> => (inApp ? invoke("kit_save", { path, text }) : Promise.reject("Saving kits works in the app")),
   kitLoad: (path: string): Promise<string> => (inApp ? invoke("kit_load", { path }) : Promise.reject("Opening kits works in the app")),
 };

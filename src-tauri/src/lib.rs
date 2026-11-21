@@ -1,8 +1,10 @@
 //! NOTORYX Forge: offline radio programmer for Meshtastic and MeshCore.
 
+pub mod ble;
 pub mod esp;
 pub mod firmware;
 pub mod link;
+pub mod meshcore;
 pub mod meshtastic;
 pub mod proto;
 pub mod schema;
@@ -21,6 +23,7 @@ use meshtastic::{Change, Plan, RadioState, Session, WriteResult};
 #[derive(Default)]
 struct Forge {
     sessions: Mutex<HashMap<String, Arc<Mutex<Session>>>>,
+    mc: Mutex<HashMap<String, Arc<Mutex<meshcore::McSession>>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -80,7 +83,7 @@ struct Connected {
 #[tauri::command]
 async fn connect(app: AppHandle, forge: State<'_, Forge>, target: Target) -> R<Connected> {
     let id = target.label();
-    if forge.sessions.lock().unwrap().contains_key(&id) {
+    if forge.sessions.lock().unwrap().contains_key(&id) || forge.mc.lock().unwrap().contains_key(&id) {
         return Err(format!("{id} is already open"));
     }
     let s = Arc::new(Mutex::new(Session::new(target)));
@@ -195,16 +198,111 @@ async fn flash_uf2(pack_root: String, file: String, sha256: String, drive: Strin
     blocking(move || firmware::flash_uf2(std::path::Path::new(&pack_root), &file, &sha256, std::path::Path::new(&drive))).await
 }
 
+/// Look for Bluetooth radios nearby.
+#[tauri::command]
+async fn ble_scan(secs: Option<u64>) -> R<Vec<ble::BleRadio>> {
+    blocking(move || ble::scan(secs.unwrap_or(5).clamp(2, 15))).await
+}
+
 #[tauri::command]
 fn esp_plan(system: String, target: serde_json::Value, platform: String, mode: esp::Mode) -> R<esp::EspPlan> {
     esp::plan(&system, &target, &platform, mode).map_err(err)
 }
 
 fn port_in_use(f: &Forge, port: &str) -> bool {
-    f.sessions.lock().unwrap().values().any(|s| match s.try_lock() {
+    let mt = f.sessions.lock().unwrap().values().any(|s| match s.try_lock() {
         Ok(s) => matches!(&s.target, Target::Serial { port: p } if p == port),
         Err(_) => true,
+    });
+    mt || f.mc.lock().unwrap().contains_key(port)
+}
+
+// ---------- MeshCore ----------
+
+#[derive(Serialize)]
+struct McConnected {
+    id: String,
+    state: meshcore::McState,
+}
+
+fn mc_session(f: &Forge, id: &str) -> R<Arc<Mutex<meshcore::McSession>>> {
+    f.mc.lock().unwrap().get(id).cloned().ok_or_else(|| "That radio isn't connected any more".to_string())
+}
+
+#[tauri::command]
+async fn mc_connect(app: AppHandle, forge: State<'_, Forge>, target: Target) -> R<McConnected> {
+    let id = target.label();
+    if forge.mc.lock().unwrap().contains_key(&id) || forge.sessions.lock().unwrap().contains_key(&id) {
+        return Err(format!("{id} is already open"));
+    }
+    let s = Arc::new(Mutex::new(meshcore::McSession::new(target)));
+    forge.mc.lock().unwrap().insert(id.clone(), s.clone());
+    let log = logger(&app, &id);
+    let dir = data_dir(&app)?;
+    let res = blocking(move || {
+        let mut s = s.lock().unwrap();
+        log("link", &format!("Opening {} (MeshCore)", s.target.label()));
+        let st = s.read(&log)?;
+        snapshots::save_mc(&dir, &st, "Read on the bench")?;
+        Ok(st)
     })
+    .await;
+    match res {
+        Ok(state) => Ok(McConnected { id, state }),
+        Err(e) => {
+            if let Some(s) = forge.mc.lock().unwrap().remove(&id) {
+                s.lock().unwrap().close();
+            }
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+async fn mc_read(app: AppHandle, forge: State<'_, Forge>, id: String) -> R<meshcore::McState> {
+    let s = mc_session(&forge, &id)?;
+    let log = logger(&app, &id);
+    let dir = data_dir(&app)?;
+    blocking(move || {
+        let st = s.lock().unwrap().read(&log)?;
+        snapshots::save_mc(&dir, &st, "Read again")?;
+        Ok(st)
+    })
+    .await
+}
+
+#[tauri::command]
+fn mc_changes(forge: State<'_, Forge>, id: String, plan: meshcore::McPlan) -> R<Vec<meshcore::McChange>> {
+    mc_session(&forge, &id)?.lock().unwrap().changes(&plan).map_err(err)
+}
+
+#[tauri::command]
+async fn mc_write(app: AppHandle, forge: State<'_, Forge>, id: String, plan: meshcore::McPlan) -> R<meshcore::McWriteResult> {
+    let s = mc_session(&forge, &id)?;
+    let log = logger(&app, &id);
+    let dir = data_dir(&app)?;
+    blocking(move || {
+        let r = s.lock().unwrap().write(&plan, &log)?;
+        if let Some(after) = &r.after {
+            snapshots::save_mc(&dir, after, "After edit")?;
+        }
+        Ok(r)
+    })
+    .await
+}
+
+#[tauri::command]
+fn mc_disconnect(forge: State<'_, Forge>, id: String) {
+    if let Some(s) = forge.mc.lock().unwrap().remove(&id) {
+        if let Ok(mut s) = s.try_lock() {
+            s.close();
+        }
+    }
+}
+
+#[tauri::command]
+fn mc_snapshot_load(app: AppHandle, file: String) -> R<snapshots::McSnapshot> {
+    snapshots::load_mc(&data_dir(&app)?, &file).map_err(err)
 }
 
 #[tauri::command]
@@ -296,6 +394,13 @@ pub fn run() {
             esp_plan,
             esp_identify,
             esp_flash,
+            ble_scan,
+            mc_connect,
+            mc_read,
+            mc_changes,
+            mc_write,
+            mc_disconnect,
+            mc_snapshot_load,
             kit_save,
             kit_load
         ])

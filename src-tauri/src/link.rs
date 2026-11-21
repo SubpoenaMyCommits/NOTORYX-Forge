@@ -19,6 +19,8 @@ const MAX_FRAME: usize = 512;
 pub enum Target {
     Serial { port: String },
     Tcp { host: String, port: Option<u16> },
+    /// A Bluetooth LE radio found by a scan.
+    Ble { id: String, name: String },
 }
 
 impl Target {
@@ -26,11 +28,12 @@ impl Target {
         match self {
             Target::Serial { port } => port.clone(),
             Target::Tcp { host, port } => format!("{host}:{}", port.unwrap_or(4403)),
+            Target::Ble { id, name } => format!("{name} (Bluetooth {})", id.chars().rev().take(5).collect::<String>().chars().rev().collect::<String>()),
         }
     }
 }
 
-trait Wire: Read + Write + Send {
+pub(crate) trait Wire: Read + Write + Send {
     fn set_wait(&mut self, d: Duration) -> std::io::Result<()>;
 }
 
@@ -204,29 +207,7 @@ impl Link {
 
     /// Open without sending a single byte (for identifying what's on a port).
     pub fn open_passive(target: &Target) -> Result<Link> {
-        let wire: Box<dyn Wire> = match target {
-            Target::Serial { port } => {
-                let mut p = serialport::new(port, 115_200)
-                    .timeout(Duration::from_millis(100))
-                    .open()
-                    .with_context(|| format!("Couldn't open {port}. Is another app using it?"))?;
-                // Keep ESP32 boards running: RTS drives EN (reset) through the
-                // auto-reset circuit, so leave it released.
-                let _ = p.write_request_to_send(false);
-                let _ = p.write_data_terminal_ready(true);
-                Box::new(SerialWire(p))
-            }
-            Target::Tcp { host, port } => {
-                let addr = (host.as_str(), port.unwrap_or(4403))
-                    .to_socket_addrs()?
-                    .next()
-                    .with_context(|| format!("Couldn't find {host}"))?;
-                let s = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-                    .with_context(|| format!("Couldn't reach {}", target.label()))?;
-                s.set_nodelay(true)?;
-                Box::new(TcpWire(s))
-            }
-        };
+        let wire = open_wire(target)?;
         Ok(Link { wire, de: Deframer::default(), queue: Default::default(), target: target.clone() })
     }
 
@@ -281,6 +262,55 @@ pub fn recognise(lines: &[String]) -> Option<Heard> {
         return Some(Heard::MeshCore);
     }
     None
+}
+
+/// Open the raw byte connection (serial at 115200 with the ESP32 reset line
+/// released, or TCP) without sending anything.
+impl Wire for crate::ble::BleWire {
+    fn set_wait(&mut self, d: Duration) -> std::io::Result<()> {
+        crate::ble::BleWire::set_wait(self, d);
+        Ok(())
+    }
+}
+
+pub(crate) fn open_wire(target: &Target) -> Result<Box<dyn Wire>> {
+    Ok(match target {
+        Target::Ble { id, .. } => Box::new(crate::ble::BleWire::open(id)?),
+        Target::Serial { port } => {
+            let mut p = serialport::new(port, 115_200)
+                .timeout(Duration::from_millis(100))
+                .open()
+                .with_context(|| format!("Couldn't open {port}. Is another app using it?"))?;
+            // Keep ESP32 boards running. On boards with a USB-to-serial chip,
+            // RTS drives EN (reset) and DTR drives GPIO 0 (the boot button)
+            // through the auto-reset circuit, so both stay released: a held
+            // GPIO 0 reads as a pressed button (MeshCore starts its rescue
+            // command line). Boards with built-in USB need DTR on to talk.
+            let _ = p.write_request_to_send(false);
+            let _ = p.write_data_terminal_ready(!usb_serial_bridge(port));
+            Box::new(SerialWire(p))
+        }
+        Target::Tcp { host, port } => {
+            let addr = (host.as_str(), port.unwrap_or(4403))
+                .to_socket_addrs()?
+                .next()
+                .with_context(|| format!("Couldn't find {host}"))?;
+            let s = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+                .with_context(|| format!("Couldn't reach {}", target.label()))?;
+            s.set_nodelay(true)?;
+            Box::new(TcpWire(s))
+        }
+    })
+}
+
+/// USB-to-serial chips (Silicon Labs CP210x, WCH CH34x, FTDI) wired to an
+/// ESP32 auto-reset circuit, as on Heltec, LilyGO and similar boards.
+const BRIDGE_VIDS: &[u16] = &[0x10c4, 0x1a86, 0x0403];
+
+fn usb_serial_bridge(port: &str) -> bool {
+    serialport::available_ports().ok().into_iter().flatten().any(|p| {
+        p.port_name == port && matches!(p.port_type, serialport::SerialPortType::UsbPort(ref u) if BRIDGE_VIDS.contains(&u.vid))
+    })
 }
 
 #[derive(Debug, Serialize, Clone)]

@@ -1,7 +1,9 @@
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 export type Obj = { [k: string]: Json };
 
-export type Target = { kind: "serial"; port: string } | { kind: "tcp"; host: string; port?: number | null };
+export type Target = { kind: "serial"; port: string } | { kind: "tcp"; host: string; port?: number | null } | { kind: "ble"; id: string; name: string };
+
+export interface BleRadio { id: string; name: string; rssi?: number | null; system: "meshtastic" | "meshcore" }
 
 export interface PortInfo {
   port: string;
