@@ -67,7 +67,7 @@ never named in the repo, docs, PRs or commits.
 - Unsigned at first: macOS needs right-click → Open, Windows shows SmartScreen.
 
 ## Testing on hardware
-- Meshtastic: the Wi-Fi RAK11200 over TCP/USB. The RAK + Heltec stay on GhostWave
+- Meshtastic: the Wi-Fi RAK11200 over TCP/USB. Other radios are left alone
   unless you say otherwise. **The T1000-Es are never touched.**
 - MeshCore: needs a MeshCore radio on USB that isn't a T1000-E (to be decided).
 - Every write test asks first and restores the original settings afterwards.
