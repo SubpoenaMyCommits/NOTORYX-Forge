@@ -119,3 +119,13 @@ export interface Uf2Drive {
   name: string;
   board?: string | null;
 }
+
+export type EspMode = "update" | "full";
+
+export interface EspStep { file: string; sha256: string; size: number; addr: number; what: string }
+
+export interface EspPlan { chip: string; erase: boolean; steps: EspStep[]; needs_flash: number }
+
+export interface EspProgress { stage: "connecting" | "erasing" | "writing" | "checking" | "restarting"; step: number; steps: number; done: number; total: number }
+
+export interface EspResult { chip: string; flash_bytes: number; mac?: string | null; written: number }

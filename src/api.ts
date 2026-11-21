@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  Change, LogLine, Pack, Plan, PortInfo, RadioState, Schema, SnapshotEntry, Target, Uf2Drive, WriteResult,
+  Change, EspMode, EspPlan, EspProgress, EspResult, FirmwareTarget, LogLine, Pack, Plan, PortInfo, RadioState, Schema, SnapshotEntry, Target, Uf2Drive, WriteResult,
 } from "./types";
 import * as demo from "./demo/demo";
 
@@ -27,6 +27,11 @@ export const api = {
   uf2Drives: (): Promise<Uf2Drive[]> => (inApp ? invoke("uf2_drives") : Promise.resolve([])),
   flashUf2: (packRoot: string, file: string, sha256: string, drive: string): Promise<void> =>
     inApp ? invoke("flash_uf2", { packRoot, file, sha256, drive }) : Promise.reject("Flashing works in the app"),
+  espPlan: (system: string, target: FirmwareTarget, platform: string, mode: EspMode): Promise<EspPlan> =>
+    inApp ? invoke("esp_plan", { system, target, platform, mode }) : demo.espPlan(system, target, platform, mode),
+  espIdentify: (port: string): Promise<EspResult> => (inApp ? invoke("esp_identify", { port }) : demo.espIdentify(port)),
+  espFlash: (packRoot: string, port: string, system: string, target: FirmwareTarget, platform: string, mode: EspMode): Promise<EspResult> =>
+    inApp ? invoke("esp_flash", { packRoot, port, system, target, platform, mode }) : demo.espFlash(mode),
   kitSave: (path: string, text: string): Promise<void> => (inApp ? invoke("kit_save", { path, text }) : Promise.reject("Saving kits works in the app")),
   kitLoad: (path: string): Promise<string> => (inApp ? invoke("kit_load", { path }) : Promise.reject("Opening kits works in the app")),
 };
@@ -54,6 +59,15 @@ export function onLog(fn: (l: LogLine) => void): () => void {
     return () => un?.();
   }
   return demo.onLog(fn);
+}
+
+export function onFlash(fn: (p: EspProgress) => void): () => void {
+  if (inApp) {
+    let un: (() => void) | undefined;
+    listen<EspProgress>("forge-flash", (e) => fn(e.payload)).then((u) => (un = u));
+    return () => un?.();
+  }
+  return demo.onFlash(fn);
 }
 
 export async function pickFile(): Promise<string | null> {

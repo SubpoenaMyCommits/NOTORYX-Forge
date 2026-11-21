@@ -171,10 +171,35 @@ impl Link {
     /// Open and wake the radio so it starts talking the framed protocol.
     pub fn open(target: &Target) -> Result<Link> {
         let mut link = Link::open_passive(target)?;
-        // Wake a sleeping radio and resync its parser.
-        link.wire.write_all(&[START2; 32])?;
-        std::thread::sleep(Duration::from_millis(100));
+        link.wake()?;
         Ok(link)
+    }
+
+    /// Wake a sleeping radio and resync its parser.
+    pub fn wake(&mut self) -> Result<()> {
+        self.wire.write_all(&[START2; 32])?;
+        self.wire.flush()?;
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
+    }
+
+    /// Listen for `wait` without sending anything. Text lines heard are returned;
+    /// frames stay queued for the caller.
+    pub fn listen(&mut self, wait: Duration) -> Result<Vec<String>> {
+        let until = Instant::now() + wait;
+        let mut text = Vec::new();
+        let mut keep = Vec::new();
+        while let Some(c) = self.next(until.saturating_duration_since(Instant::now()))? {
+            match c {
+                Chunk::Text(t) => text.push(t),
+                f => keep.push(f),
+            }
+            if Instant::now() >= until {
+                break;
+            }
+        }
+        self.queue.extend(keep);
+        Ok(text)
     }
 
     /// Open without sending a single byte (for identifying what's on a port).
@@ -235,6 +260,27 @@ impl Link {
             }
         }
     }
+}
+
+/// What a port's own output says it is, before Forge sends it anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    /// An ESP32 sitting in its ROM bootloader (update mode).
+    EspBootloader,
+    /// A device that names itself MeshCore.
+    MeshCore,
+}
+
+/// Recognise a device from the text it prints on its own.
+pub fn recognise(lines: &[String]) -> Option<Heard> {
+    let all = lines.join("\n").to_ascii_lowercase();
+    if all.contains("waiting for download") || (all.contains("esp-rom") && all.contains("download")) {
+        return Some(Heard::EspBootloader);
+    }
+    if all.contains("meshcore") {
+        return Some(Heard::MeshCore);
+    }
+    None
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -307,5 +353,14 @@ mod tests {
         bytes.extend(frame(&[7]));
         let got = d.push(&bytes);
         assert!(got.iter().any(|c| matches!(c, Chunk::Frame(f) if f == &vec![7])));
+    }
+
+    #[test]
+    fn recognises_devices_from_their_own_text() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(recognise(&l(&["ESP-ROM:esp32s3-20210327", "boot:0x0 (DOWNLOAD(USB/UART0))", "waiting for download"])), Some(Heard::EspBootloader));
+        assert_eq!(recognise(&l(&["MeshCore companion v1.18.0"])), Some(Heard::MeshCore));
+        assert_eq!(recognise(&l(&["INFO  | 12:00:01 Booting Meshtastic"])), None);
+        assert_eq!(recognise(&[]), None);
     }
 }

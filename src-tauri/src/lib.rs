@@ -1,5 +1,6 @@
 //! NOTORYX Forge: offline radio programmer for Meshtastic and MeshCore.
 
+pub mod esp;
 pub mod firmware;
 pub mod link;
 pub mod meshtastic;
@@ -194,6 +195,52 @@ async fn flash_uf2(pack_root: String, file: String, sha256: String, drive: Strin
     blocking(move || firmware::flash_uf2(std::path::Path::new(&pack_root), &file, &sha256, std::path::Path::new(&drive))).await
 }
 
+#[tauri::command]
+fn esp_plan(system: String, target: serde_json::Value, platform: String, mode: esp::Mode) -> R<esp::EspPlan> {
+    esp::plan(&system, &target, &platform, mode).map_err(err)
+}
+
+fn port_in_use(f: &Forge, port: &str) -> bool {
+    f.sessions.lock().unwrap().values().any(|s| match s.try_lock() {
+        Ok(s) => matches!(&s.target, Target::Serial { port: p } if p == port),
+        Err(_) => true,
+    })
+}
+
+#[tauri::command]
+async fn esp_identify(forge: State<'_, Forge>, port: String) -> R<esp::EspResult> {
+    if port_in_use(&forge, &port) {
+        return Err("That port is open as a radio. Close it on the Radios tab first.".into());
+    }
+    blocking(move || esp::identify(&port)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn esp_flash(
+    app: AppHandle,
+    forge: State<'_, Forge>,
+    pack_root: String,
+    port: String,
+    system: String,
+    target: serde_json::Value,
+    platform: String,
+    mode: esp::Mode,
+) -> R<esp::EspResult> {
+    if port_in_use(&forge, &port) {
+        return Err("That port is open as a radio. Close it on the Radios tab first.".into());
+    }
+    // The plan is worked out again here, from the pack, not taken from the window.
+    let plan = esp::plan(&system, &target, &platform, mode).map_err(err)?;
+    blocking(move || {
+        let mut cb = |p: esp::EspProgress| {
+            let _ = app.emit("forge-flash", p);
+        };
+        esp::flash(std::path::Path::new(&pack_root), &port, &plan, &mut cb)
+    })
+    .await
+}
+
 /// Kit files hold shared channel keys, so they're written for your eyes only
 /// (0600 on Mac/Linux) and only with the kit extension, at a path you picked.
 fn kit_path(path: &str) -> R<PathBuf> {
@@ -246,6 +293,9 @@ pub fn run() {
             firmware_import,
             uf2_drives,
             flash_uf2,
+            esp_plan,
+            esp_identify,
+            esp_flash,
             kit_save,
             kit_load
         ])

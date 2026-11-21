@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, inApp, pickFile } from "./api";
-import type { Pack, PortInfo, SnapshotEntry, Target, Uf2Drive } from "./types";
+import type { FirmwareTarget, Pack, PortInfo, SnapshotEntry, Target, Uf2Drive } from "./types";
+import { EspFlashSheet } from "./Flash";
+
+/** Boards Forge doesn't flash over serial yet. */
+const NO_ESP_FLASH = ["rak11200"];
+const isEsp = (t: FirmwareTarget) => (t.platform ?? "").startsWith("esp32") || t.files.some((f) => f.part === "merged");
 
 const NAMES_KEY = "forge.portNames";
 
@@ -104,6 +109,7 @@ export function FirmwareView() {
   const [sys, setSys] = useState<"meshtastic" | "meshcore">("meshtastic");
   const [drives, setDrives] = useState<Uf2Drive[]>([]);
   const [msg, setMsg] = useState("");
+  const [esp, setEsp] = useState<FirmwareTarget | null>(null);
   const load = () => api.firmwarePacks().then(setPacks).catch(() => setPacks([]));
   useEffect(() => { load(); }, []);
   // Watch for a board in update mode, so Copy to board is only offered when there is one.
@@ -166,13 +172,17 @@ export function FirmwareView() {
                   <td className="mono">{t.files.map((f) => `${f.part ?? "file"} ${MB(f.size)}`).join(" · ")}</td>
                   <td>{uf2 ? <button className="btn small" disabled={!inApp || drives.length === 0}
                     title={drives.length ? `Copy to ${drives[0].name}` : "Put the board in update mode first (double-tap reset). Forge checks every few seconds."}
-                    onClick={() => flash(uf2.file, uf2.sha256)}>Copy to board</button> : <span className="pill heat">ESP32 flashing: next build</span>}</td>
+                    onClick={() => flash(uf2.file, uf2.sha256)}>Copy to board</button>
+                    : isEsp(t) && NO_ESP_FLASH.includes(t.board.toLowerCase()) ? <span className="pill">Not supported in Forge</span>
+                    : isEsp(t) ? <button className="btn small" disabled={!pack} onClick={() => setEsp(t)}>Install over USB…</button>
+                    : <span className="pill">Use the board maker's tool</span>}</td>
                 </tr>
               );
             })}
           </tbody>
         </table>
       )}
+      {esp && pack && <EspFlashSheet pack={pack} system={sys} target={esp} onClose={() => setEsp(null)} />}
       {system && <p className="sub" style={{ marginTop: 14 }}>{system.system === "meshtastic" ? "Meshtastic firmware is GPL-3.0." : "MeshCore firmware is MIT."} Source code for these exact versions is listed in the pack's LICENSES/SOURCE.md. Forge isn't made by or affiliated with Meshtastic or MeshCore.</p>}
     </div>
   );

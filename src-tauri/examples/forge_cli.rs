@@ -10,6 +10,10 @@
 //!       Reads the radio and saves its full state (keys included) to a private file.
 //!   cargo run --example forge_cli -- apply <port> <plan.json> [--yes]
 //!       Writes a plan made by the app's logic (for example a team kit), then reads back.
+//!   cargo run --example forge_cli -- esp-info <port>                 (chip and flash size)
+//!   cargo run --example forge_cli -- esp-backup <port> <out.bin>     (whole flash, private file)
+//!   cargo run --example forge_cli -- esp-restore <port> <backup.bin> --yes
+//!   cargo run --example forge_cli -- esp-flash <port> <pack dir> <meshtastic|meshcore> <board> <update|full> [variant] --yes
 //!
 //! Secrets (keys, passwords) are never printed.
 
@@ -181,7 +185,57 @@ fn main() -> anyhow::Result<()> {
             }
             s.close();
         }
+        Some("esp-info") => {
+            let r = forge_lib::esp::identify(&args[1])?;
+            println!("chip {}  flash {} MB  mac {:?}", r.chip, r.flash_bytes >> 20, r.mac);
+        }
+        Some("esp-backup") => {
+            let r = forge_lib::esp::backup(&args[1], std::path::Path::new(&args[2]))?;
+            println!("saved {} MB from the {} to {}", r.flash_bytes >> 20, r.chip, args[2]);
+        }
+        Some("esp-restore") => {
+            if !args.iter().any(|a| a == "--yes") {
+                anyhow::bail!("This overwrites the whole board. Add --yes.");
+            }
+            let mut last = 0;
+            let mut cb = |p: forge_lib::esp::EspProgress| esp_progress(&p, &mut last);
+            let r = forge_lib::esp::restore(&args[1], std::path::Path::new(&args[2]), &mut cb)?;
+            println!("restored the {} ({} MB)", r.chip, r.flash_bytes >> 20);
+        }
+        Some("esp-flash") => {
+            let (port, dir, system, board, mode) = (&args[1], std::path::Path::new(&args[2]), &args[3], &args[4], &args[5]);
+            let variant = args.get(6).filter(|a| !a.starts_with("--"));
+            let mode = if mode == "full" { forge_lib::esp::Mode::Full } else { forge_lib::esp::Mode::Update };
+            let m: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json"))?)?;
+            let sys = m["systems"].as_array().unwrap().iter().find(|s| s["system"] == system.as_str()).ok_or_else(|| anyhow::anyhow!("no {system} in pack"))?;
+            let t = sys["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["board"] == board.as_str() && variant.is_none_or(|v| t["variant"] == v.as_str()))
+                .ok_or_else(|| anyhow::anyhow!("no {board} in pack"))?;
+            let plan = forge_lib::esp::plan(system, t, t["platform"].as_str().unwrap_or(""), mode)?;
+            for s in &plan.steps {
+                println!("{} at 0x{:x} ({} bytes)", s.what, s.addr, s.size);
+            }
+            if !args.iter().any(|a| a == "--yes") {
+                println!("Dry run: nothing written. Add --yes to flash.");
+                return Ok(());
+            }
+            let mut last = 0;
+            let mut cb = |p: forge_lib::esp::EspProgress| esp_progress(&p, &mut last);
+            let r = forge_lib::esp::flash(dir, port, &plan, &mut cb)?;
+            println!("flashed {} part(s) on the {} ({} MB)", r.written, r.chip, r.flash_bytes >> 20);
+        }
         _ => eprintln!("usage: forge_cli ports | listen <port> [secs] | read <port> | get <port> <path> | set <port> <path> <json> [--yes] | snap <port> <out.json> | apply <port> <plan.json> [--yes]"),
     }
     Ok(())
+}
+
+fn esp_progress(p: &forge_lib::esp::EspProgress, last: &mut usize) {
+    let pct = (p.done * 100).checked_div(p.total).unwrap_or(0);
+    if p.stage != "writing" || pct >= *last + 20 || pct == 100 {
+        eprintln!("[{}] part {}/{} {}%", p.stage, p.step, p.steps, pct);
+        *last = if p.stage == "writing" { pct } else { 0 };
+    }
 }

@@ -9,7 +9,7 @@ use prost_reflect::{DynamicMessage, Value as PValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::link::{Chunk, Link, Target};
+use crate::link::{recognise, Chunk, Heard, Link, Target};
 use crate::proto::{self, get_msg, get_u32, oneof_inner, rebuild, set_msg, to_json};
 
 const PORT_ROUTING: i32 = 5;
@@ -88,6 +88,17 @@ pub struct Session {
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(10);
 
 /// The message for a port that never answered like a Meshtastic radio.
+/// How long Forge listens to a serial port, sending nothing, before it speaks.
+const LISTEN_FIRST: Duration = Duration::from_millis(1200);
+
+pub fn update_mode_msg(port: &str) -> String {
+    format!(
+        "{port} is a board in update mode (its bootloader is waiting for new firmware). \
+         Use the Firmware tab to install firmware, or press the board's reset button to start it normally. \
+         Forge sent it nothing."
+    )
+}
+
 pub fn not_meshtastic_msg(port: &str, heard_text: bool) -> String {
     let what = if heard_text {
         "It's sending text, but not Meshtastic data."
@@ -135,7 +146,23 @@ impl Session {
         let mut heard_text = false;
         // Borrow the link field directly so the spoke flag can be set while it's in use.
         if self.link.is_none() {
-            self.link = Some(Link::open(&self.target)?);
+            // Listen first, sending nothing, so a board in update mode or a
+            // MeshCore device is never sent Meshtastic bytes.
+            let mut l = Link::open_passive(&self.target)?;
+            if matches!(self.target, Target::Serial { .. }) {
+                let heard = l.listen(LISTEN_FIRST)?;
+                for t in &heard {
+                    log("radio", t);
+                }
+                heard_text = !heard.is_empty();
+                match recognise(&heard) {
+                    Some(Heard::EspBootloader) => bail!(update_mode_msg(&label)),
+                    Some(Heard::MeshCore) => bail!(not_meshtastic_msg(&label, true)),
+                    None => {}
+                }
+            }
+            l.wake()?;
+            self.link = Some(l);
         }
         let link = self.link.as_mut().unwrap();
         link.send(&want.encode_to_vec())?;

@@ -1,5 +1,5 @@
 // Demo radio for the browser preview. Example data only; nothing talks to hardware.
-import type { Json, LogLine, Obj, Pack, Plan, PortInfo, RadioState, Schema, Target, WriteResult } from "../types";
+import type { EspMode, EspPlan, EspProgress, EspResult, FirmwareTarget, Json, LogLine, Obj, Pack, Plan, PortInfo, RadioState, Schema, Target, WriteResult } from "../types";
 import { changes as diffChanges, clone } from "../model";
 import schemaJson from "./schema.json";
 
@@ -115,7 +115,12 @@ export const firmwarePacks = async (): Promise<Pack[]> => [
       systems: [
         { system: "meshtastic", channel: "beta", version: "2.7.26.54e0d8d", license: "GPL-3.0", source_url: "", targets: [
           { board: "rak4631", name: "rak4631", platform: "nrf52840", files: [{ file: "x.uf2", part: "uf2", size: 812_000, sha256: "" }] },
-          { board: "heltec-v3", name: "heltec-v3", platform: "esp32s3", files: [{ file: "x.factory.bin", part: "factory", size: 2_180_000, sha256: "" }] },
+          { board: "heltec-v3", name: "Heltec V3", platform: "esp32s3", files: [
+            { file: "x.bin", part: "app0", size: 2_110_000, sha256: "" },
+            { file: "x.factory.bin", part: "factory", size: 2_180_000, sha256: "" },
+            { file: "lfs.bin", part: "spiffs", size: 1_572_864, sha256: "" },
+          ] },
+          { board: "rak11200", name: "RAK11200", platform: "esp32", files: [{ file: "r.factory.bin", part: "factory", size: 2_000_000, sha256: "" }] },
           { board: "tracker-t1000-e", name: "tracker-t1000-e", platform: "nrf52840", files: [{ file: "y.uf2", part: "uf2", size: 790_000, sha256: "" }] },
         ] },
         { system: "meshcore", channel: "release", version: "1.18.0", license: "MIT", source_url: "", targets: [
@@ -129,4 +134,34 @@ export const firmwarePacks = async (): Promise<Pack[]> => [
 export function onLog(fn: (l: LogLine) => void) {
   listeners.add(fn);
   return () => void listeners.delete(fn);
+}
+
+// ESP32 flashing, simulated: no board is touched.
+const flashListeners = new Set<(p: EspProgress) => void>();
+export function onFlash(fn: (p: EspProgress) => void) {
+  flashListeners.add(fn);
+  return () => void flashListeners.delete(fn);
+}
+export async function espPlan(system: string, t: FirmwareTarget, platform: string, mode: EspMode): Promise<EspPlan> {
+  if (t.board === "rak11200") throw new Error(`Forge doesn't flash the ${t.board} yet.`);
+  const pick = (part: string) => t.files.find((f) => f.part === part);
+  const parts = system === "meshcore" ? (mode === "full" ? [["merged", 0]] : [["app", 0x10000]]) : mode === "full" ? [["factory", 0], ["spiffs", 0x670000]] : [["app0", 0x10000]];
+  const steps = parts.flatMap(([p, addr]) => { const f = pick(p as string); return f ? [{ file: f.file, sha256: f.sha256, size: f.size, addr: addr as number, what: String(p) }] : []; });
+  if (!steps.length) throw new Error("The pack has no file for that on this board");
+  return { chip: platform, erase: mode === "full", steps, needs_flash: Math.max(...steps.map((s) => s.addr + s.size)) };
+}
+export const espIdentify = async (_port: string): Promise<EspResult> => { await wait(900); return { chip: "esp32s3", flash_bytes: 8 << 20, mac: "aa:bb:cc:00:11:22", written: 0 }; };
+export async function espFlash(mode: EspMode): Promise<EspResult> {
+  const emit = (p: EspProgress) => flashListeners.forEach((f) => f(p));
+  const steps = mode === "full" ? 2 : 1;
+  emit({ stage: "connecting", step: 0, steps, done: 0, total: 0 });
+  await wait(700);
+  if (mode === "full") { emit({ stage: "erasing", step: 0, steps, done: 0, total: 0 }); await wait(900); }
+  for (let s = 1; s <= steps; s++) {
+    for (let d = 0; d <= 10; d++) { emit({ stage: "writing", step: s, steps, done: d * 100, total: 1000 }); await wait(120); }
+    emit({ stage: "checking", step: s, steps, done: 1000, total: 1000 }); await wait(300);
+  }
+  emit({ stage: "restarting", step: steps, steps, done: 0, total: 0 });
+  await wait(400);
+  return { chip: "esp32s3", flash_bytes: 8 << 20, mac: "aa:bb:cc:00:11:22", written: steps };
 }

@@ -50,6 +50,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .top { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--steel); border-bottom: 1px solid var(--rim); }
 .brand { display: flex; align-items: center; gap: 8px; font-family: var(--f-head); font-weight: 600; letter-spacing: .05em; }
 .brand img { width: 26px; height: 26px; border-radius: 6px; filter: var(--icon-filter); }
+.brand .ver { font-family: var(--f-data); font-weight: 400; letter-spacing: 0; font-size: 11px; color: var(--dim); border: 1px solid var(--rim); border-radius: 10px; padding: 1px 7px; }
 .tabs { display: flex; gap: 2px; margin-left: 14px; }
 .tab { padding: 6px 12px; border-radius: 6px; color: var(--dim); background: none; border: 0; cursor: pointer; }
 .tab.on { background: var(--plate); color: var(--text); }
@@ -207,3 +208,14 @@ table.fw td.mono { font-family: var(--f-data); font-size: 12px; }
 .member.bad { border-color: var(--bad-rim); border-width: 2px; }
 .pill.bad { color: var(--bad); border-color: var(--bad-rim); }
 :root[data-look="red"] .member.bad, :root[data-look="nvg"] .member.bad { border-style: double; border-width: 4px; }
+
+/* ESP32 flashing */
+.espports, .espmodes { display: grid; gap: 6px; }
+.espport { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--rim2); border-radius: 8px; padding: 8px 10px; cursor: pointer; line-height: 1.45; }
+.espport.on { border-color: var(--molten); background: var(--molten-bg); }
+.espport input { margin-top: 3px; }
+.bar-track { height: 8px; border-radius: 4px; background: var(--ink); border: 1px solid var(--rim); overflow: hidden; margin-top: 6px; }
+.bar-fill { height: 100%; background: var(--molten); transition: width .15s; }
+.banner.ok { border-color: var(--cool-rim); background: var(--cool-bg); color: var(--cool); }
+:root[data-look="red"] .espport.on, :root[data-look="nvg"] .espport.on { border-width: 2px; }
+.d .mono { font-family: var(--f-data); font-size: 12px; color: var(--dim); }
