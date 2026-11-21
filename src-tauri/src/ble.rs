@@ -47,6 +47,19 @@ async fn adapter() -> Result<btleplug::platform::Adapter> {
     m.adapters().await?.into_iter().next().ok_or_else(|| anyhow!("This computer has no Bluetooth adapter, or Bluetooth is off."))
 }
 
+/// Turn the operating system's Bluetooth errors into what to do next.
+pub fn connect_help(e: &str) -> String {
+    let l = e.to_ascii_lowercase();
+    if l.contains("removed pairing") || l.contains("pairing information") || l.contains("authentication") {
+        "This computer still has an old Bluetooth pairing for this radio, but the radio has forgotten it \
+         (it was reset or reflashed). Open your computer's Bluetooth settings, remove (forget) the radio, \
+         then connect again and enter its PIN."
+            .into()
+    } else {
+        format!("Couldn't connect over Bluetooth: {e}. If the radio is connected to a phone, disconnect it there first.")
+    }
+}
+
 fn system_of(services: &[Uuid]) -> Option<&'static str> {
     if services.contains(&MT_SERVICE) {
         Some("meshtastic")
@@ -76,6 +89,23 @@ pub fn scan(secs: u64) -> Result<Vec<BleRadio>> {
             });
         }
         out.sort_by(|a, b| b.rssi.cmp(&a.rssi));
+        Ok(out)
+    })
+}
+
+/// Diagnostics: every Bluetooth device heard, radio or not (name, services).
+pub fn scan_all(secs: u64) -> Result<Vec<(String, Vec<Uuid>, Option<i16>)>> {
+    runtime()?.block_on(async {
+        let a = adapter().await?;
+        a.start_scan(ScanFilter::default()).await?;
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        let _ = a.stop_scan().await;
+        let mut out = Vec::new();
+        for p in a.peripherals().await? {
+            if let Some(props) = p.properties().await? {
+                out.push((props.local_name.unwrap_or_default(), props.services, props.rssi));
+            }
+        }
         Ok(out)
     })
 }
@@ -112,7 +142,7 @@ impl BleWire {
                 tokio::time::sleep(Duration::from_millis(300)).await;
             };
             let _ = a.stop_scan().await;
-            p.connect().await.map_err(|e| anyhow!("Couldn't connect over Bluetooth: {e}. If the radio is paired with a phone, disconnect it there first."))?;
+            p.connect().await.map_err(|e| anyhow!(connect_help(&e.to_string())))?;
             p.discover_services().await?;
             let chars = p.characteristics();
             let find = |u: Uuid| chars.iter().find(|c| c.uuid == u).cloned();
@@ -174,7 +204,28 @@ impl BleWire {
             let payload: Vec<u8> = self.pending[hdr..hdr + len].to_vec();
             self.pending.drain(..hdr + len);
             let (p, c) = (&self.p, &self.to);
-            self.rt.block_on(p.write(c, &payload, WriteType::WithResponse)).map_err(|e| anyhow!("Bluetooth write failed: {e}"))?;
+            // The first write to a PIN-protected radio is refused until pairing
+            // finishes; the system shows its PIN prompt then. Wait for it.
+            self.rt.block_on(async {
+                let until = Instant::now() + Duration::from_secs(45);
+                loop {
+                    match p.write(c, &payload, WriteType::WithResponse).await {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            let m = e.to_string().to_ascii_lowercase();
+                            let pairing = m.contains("insufficient") || m.contains("authentication") || m.contains("encryption");
+                            if !pairing || Instant::now() > until {
+                                return Err(if pairing {
+                                    anyhow!("Bluetooth pairing didn't finish. Enter the radio's PIN when your computer asks (123456 unless you changed it, or the number on the radio's screen), then try again.")
+                                } else {
+                                    anyhow!("Bluetooth write failed: {e}")
+                                });
+                            }
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                    }
+                }
+            })?;
         }
     }
 
@@ -268,5 +319,14 @@ impl Drop for BleWire {
     fn drop(&mut self) {
         let p = &self.p;
         let _ = self.rt.block_on(p.disconnect());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn explains_a_stale_pairing() {
+        assert!(super::connect_help("Runtime Error: Peer removed pairing information").contains("forget"));
+        assert!(super::connect_help("timeout").contains("phone"));
     }
 }

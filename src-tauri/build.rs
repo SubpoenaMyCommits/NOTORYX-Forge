@@ -1,4 +1,11 @@
 fn main() {
+    // macOS stops any program that uses Bluetooth without a usage text. The app
+    // bundle gets it from Info.plist; the bench tool gets the same file embedded.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let plist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Info.plist");
+        println!("cargo:rerun-if-changed=Info.plist");
+        println!("cargo:rustc-link-arg-examples=-Wl,-sectcreate,__TEXT,__info_plist,{}", plist.display());
+    }
     // Compile the vendored Meshtastic protobufs into a descriptor set. Forge uses
     // them dynamically (prost-reflect) so fields newer than these files survive a
     // read -> write round trip untouched. Encoding through the compiler keeps the

@@ -85,7 +85,7 @@ export function ConnectView({ system = "meshtastic", onConnect, onShow, open, bu
         </div>
         <div className="card">
           <div className="row" style={{ justifyContent: "space-between", marginTop: 0 }}>
-            <div className="lbl">Bluetooth radio</div>
+            <div className="lbl">Bluetooth radio <span className="pill heat" style={{ marginLeft: 6 }}>Experimental</span></div>
             <button className="btn small" onClick={bleScan} disabled={scanning || busy}>{scanning ? "Looking…" : ble ? "Look again" : "Look for Bluetooth radios"}</button>
           </div>
           {bleErr && <div className="errbox" style={{ marginTop: 8 }}>{bleErr}</div>}
@@ -103,7 +103,7 @@ export function ConnectView({ system = "meshtastic", onConnect, onShow, open, bu
               );
             })}
           </div>
-          <p className="sub" style={{ marginTop: 8 }}>The first time, your computer asks for the radio's PIN: it's shown on the radio's screen, or 123456 on radios without one, unless you changed it.</p>
+          <p className="sub" style={{ marginTop: 8 }}>Experimental in this build: finding and connecting work, but pairing (entering the radio's PIN) doesn't finish on every computer yet. USB is the reliable way to program a radio. Meshtastic radios stop advertising over Bluetooth while a program has them open over USB.</p>
         </div>
         <p className="sub">{system === "meshcore" ? "MeshCore Wi-Fi companions listen on port 5000; add :port to use another." : "Meshtastic radios listen on port 4403; add :port to use another."} Switch between Meshtastic and MeshCore at the top.</p>
       </div>

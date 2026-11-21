@@ -243,6 +243,14 @@ fn main() -> anyhow::Result<()> {
         }
         Some("ble-scan") => {
             let secs: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(6);
+            if args.iter().any(|a| a == "--all") {
+                let all = forge_lib::ble::scan_all(secs)?;
+                println!("heard {} Bluetooth devices", all.len());
+                for (name, services, rssi) in all.iter().filter(|(n, s, _)| !n.is_empty() || !s.is_empty()) {
+                    println!("  {name:?} rssi {rssi:?} services {}", services.iter().map(|u| u.to_string()[..8].to_string()).collect::<Vec<_>>().join(","));
+                }
+                return Ok(());
+            }
             for r in forge_lib::ble::scan(secs)? {
                 println!("{}  {:?}  {}  rssi {:?}", r.system, r.name, r.id, r.rssi);
             }
