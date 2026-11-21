@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, inApp, onLog } from "./api";
-import { changes as listChanges, clone, draftOf, isSecretPath, planFor, pretty, setPath } from "./model";
+import { changes as listChanges, clone, draftOf, planFor, setPath } from "./model";
 import { START, sectionGroups, type Group } from "./groups";
 import { GroupView, validate, type Ctx } from "./Editor";
 import { ConnectView, FirmwareView, SnapshotsView, rememberPortName } from "./Views";
 import { LookPicker } from "./Looks";
-import type { Change, Json, LogLine, Obj, Plan, RadioState, Schema, Target, WriteResult } from "./types";
+import { ChangeList } from "./ChangeList";
+import { TeamView } from "./Team";
+import { newKit, type Kit } from "./kit";
+import type { Change, LogLine, Obj, Plan, RadioState, Schema, Target, WriteResult } from "./types";
 
-type Tab = "radios" | "program" | "snapshots" | "firmware";
+type Tab = "radios" | "program" | "team" | "snapshots" | "firmware";
 interface Radio { id: string; read: RadioState; draft: Plan }
 
 export default function App() {
@@ -20,6 +23,10 @@ export default function App() {
   const [log, setLog] = useState<LogLine[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The kit holds channel keys, so it lives only in memory (and in kit files you save).
+  const [kit, setKit] = useState<Kit>(newKit);
+  const [kitNums, setKitNums] = useState<Record<string, number>>({});
+  const [opening, setOpening] = useState(false);
   const [review, setReview] = useState<{ changes: Change[]; result?: WriteResult; error?: string; writing?: boolean } | null>(null);
 
   useEffect(() => { api.schema().then(setSchema).catch((e) => setError(String(e))); }, []);
@@ -38,6 +45,28 @@ export default function App() {
       setCur(id); setTab("program");
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
+
+  /** Open every likely radio that isn't open yet, one after another, staying on this screen. */
+  const openAll = async () => {
+    setOpening(true); setError("");
+    const problems: string[] = [];
+    try {
+      const ports = await api.listPorts();
+      for (const p of ports.filter((x) => x.likely_radio && !radios.some((r) => r.id === x.port))) {
+        try {
+          const { id, state } = await api.connect({ kind: "serial", port: p.port });
+          rememberPortName(p.port, String(state.owner.long_name ?? state.node_id));
+          setRadios((rs) => [...rs.filter((r) => r.id !== id), { id, read: state, draft: draftOf(state) }]);
+          setCur((c) => c || id);
+        } catch (e) { problems.push(String(e)); }
+      }
+    } finally {
+      setOpening(false);
+      if (problems.length) setError(problems.join("\n"));
+    }
+  };
+  const written = (id: string, after: RadioState) =>
+    setRadios((rs) => rs.map((r) => (r.id === id ? { id, read: after, draft: draftOf(after) } : r)));
 
   const update = useCallback((fn: (d: Plan) => void) => {
     setRadios((rs) => rs.map((r) => (r.id === cur ? { ...r, draft: (() => { const d = clone(r.draft); fn(d); return d; })() } : r)));
@@ -96,8 +125,8 @@ export default function App() {
       <header className="top">
         <div className="brand"><img src="/icon.png" alt="" />NOTORYX FORGE</div>
         <nav className="tabs" aria-label="Workspaces">
-          {(["radios", "program", "snapshots", "firmware"] as Tab[]).map((t) => (
-            <button key={t} className={`tab${tab === t ? " on" : ""}`} onClick={() => setTab(t)} disabled={t === "program" && !radio}>{t[0].toUpperCase() + t.slice(1)}</button>
+          {(["radios", "program", "team", "snapshots", "firmware"] as Tab[]).map((t) => (
+            <button key={t} className={`tab${tab === t ? " on" : ""}`} onClick={() => setTab(t)} disabled={t === "program" && !radio}>{t === "team" ? "Team kit" : t[0].toUpperCase() + t.slice(1)}</button>
           ))}
         </nav>
         <span className="sp" />
@@ -130,6 +159,11 @@ export default function App() {
       {tab === "radios" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><ConnectView onConnect={connect} busy={busy} error={error}
           open={Object.fromEntries(radios.map((r) => [r.id, String(r.read.owner.long_name ?? r.read.node_id)]))}
           onShow={(id) => { setCur(id); setTab("program"); }} /></div>}
+      {tab === "team" && schema && <div className="main" style={{ gridTemplateColumns: "1fr" }}>
+        <TeamView schema={schema} members={radios} nums={kitNums} setNums={setKitNums} kit={kit} setKit={setKit}
+          onWritten={written} onOpenAll={openAll} opening={opening} />
+        {error && <div className="page" style={{ paddingTop: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div></div>}
+      </div>}
       {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView /></div>}
       {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><FirmwareView /></div>}
       {tab === "program" && radio && schema && (
@@ -214,22 +248,6 @@ export default function App() {
 
 function NodeBtn({ g, on, dirty, pick }: { g: Group; on: boolean; dirty: boolean; pick: (id: string) => void }) {
   return <button className={`node${on ? " on" : ""}`} onClick={() => pick(g.id)}><span>{g.title}</span>{dirty && <span className="dot" aria-label="changed" />}</button>;
-}
-
-function ChangeList({ changes, label = "" }: { changes: Change[]; label?: string }) {
-  if (!changes.length) return <p className="empty">No changes yet. The editor matches what was read from the radio.</p>;
-  const show = (p: string, v: Json) => (isSecretPath(p) && v ? `•••• ${String(v).slice(-4)}` : pretty(v));
-  return (
-    <div className="diff">
-      {changes.map((c) => (
-        <div className="d" key={c.path}>
-          {c.path.split(".").slice(-1)[0].replace(/_/g, " ")}
-          <code>{c.path}</code>
-          <span className="o">{show(c.path, c.from)}</span> → <span className="n">{label ? `${label} ` : ""}{show(c.path, c.to)}</span>
-        </div>
-      ))}
-    </div>
-  );
 }
 
 function countInvalid(schema: Schema, d: Plan, r: RadioState): number {

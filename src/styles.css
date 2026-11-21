@@ -187,3 +187,23 @@ table.fw td.mono { font-family: var(--f-data); font-size: 12px; }
 :root[data-look="red"] .errbox, :root[data-look="nvg"] .errbox { border-style: double; border-width: 4px; font-weight: 600; }
 :root[data-look="red"] .d .n, :root[data-look="nvg"] .d .n { text-decoration: underline; font-weight: 600; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Team kit */
+.teamgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1000px) { .teamgrid { grid-template-columns: 1fr; } }
+.kitrow { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-top: 8px; }
+.kitrow label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dim); min-width: 120px; }
+.kit .h, .kitch .h { color: var(--faint); font-size: 11px; display: block; margin-top: 4px; }
+.kitch { border-top: 1px solid var(--rim); padding-top: 10px; margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.kitch .keyrow { display: flex; gap: 6px; }
+.kitch .keyrow input { flex: 1; font-family: var(--f-data); }
+.tick { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--dim); }
+.members { display: flex; flex-direction: column; gap: 8px; }
+.member .mhead { display: flex; gap: 10px; align-items: center; }
+.member .num { width: 58px; text-align: center; font-family: var(--f-data); }
+.member small { color: var(--faint); font-family: var(--f-data); }
+.member.ok { border-color: var(--cool-rim); }
+.member.warn { border-color: var(--heat-rim); }
+.member.bad { border-color: var(--bad-rim); border-width: 2px; }
+.pill.bad { color: var(--bad); border-color: var(--bad-rim); }
+:root[data-look="red"] .member.bad, :root[data-look="nvg"] .member.bad { border-style: double; border-width: 4px; }

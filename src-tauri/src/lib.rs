@@ -194,6 +194,39 @@ async fn flash_uf2(pack_root: String, file: String, sha256: String, drive: Strin
     blocking(move || firmware::flash_uf2(std::path::Path::new(&pack_root), &file, &sha256, std::path::Path::new(&drive))).await
 }
 
+/// Kit files hold shared channel keys, so they're written for your eyes only
+/// (0600 on Mac/Linux) and only with the kit extension, at a path you picked.
+fn kit_path(path: &str) -> R<PathBuf> {
+    let p = PathBuf::from(path);
+    match p.extension().and_then(|e| e.to_str()) {
+        Some("forgekit") => Ok(p),
+        _ => Err("Kit files end in .forgekit".into()),
+    }
+}
+
+#[tauri::command]
+fn kit_save(path: String, text: String) -> R<()> {
+    let p = kit_path(&path)?;
+    let tmp = p.with_extension("forgekit.tmp");
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn kit_load(path: String) -> R<String> {
+    let p = kit_path(&path)?;
+    let len = std::fs::metadata(&p).map_err(|e| e.to_string())?.len();
+    if len > 256 * 1024 {
+        return Err("That file is too big to be a kit file.".into());
+    }
+    std::fs::read_to_string(&p).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -212,7 +245,9 @@ pub fn run() {
             firmware_packs,
             firmware_import,
             uf2_drives,
-            flash_uf2
+            flash_uf2,
+            kit_save,
+            kit_load
         ])
         .run(tauri::generate_context!())
         .expect("error while running NOTORYX Forge");

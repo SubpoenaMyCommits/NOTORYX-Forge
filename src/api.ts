@@ -27,7 +27,25 @@ export const api = {
   uf2Drives: (): Promise<Uf2Drive[]> => (inApp ? invoke("uf2_drives") : Promise.resolve([])),
   flashUf2: (packRoot: string, file: string, sha256: string, drive: string): Promise<void> =>
     inApp ? invoke("flash_uf2", { packRoot, file, sha256, drive }) : Promise.reject("Flashing works in the app"),
+  kitSave: (path: string, text: string): Promise<void> => (inApp ? invoke("kit_save", { path, text }) : Promise.reject("Saving kits works in the app")),
+  kitLoad: (path: string): Promise<string> => (inApp ? invoke("kit_load", { path }) : Promise.reject("Opening kits works in the app")),
 };
+
+/** Ask where to save a kit file. */
+export async function pickKitSave(name: string): Promise<string | null> {
+  if (!inApp) return null;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const r = await save({ defaultPath: `${name.replace(/[^\w .-]+/g, "").trim() || "Team kit"}.forgekit`, filters: [{ name: "Forge kit", extensions: ["forgekit"] }] });
+  return r ?? null;
+}
+
+/** Ask which kit file to open. */
+export async function pickKitOpen(): Promise<string | null> {
+  if (!inApp) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const r = await open({ multiple: false, filters: [{ name: "Forge kit", extensions: ["forgekit"] }] });
+  return typeof r === "string" ? r : null;
+}
 
 export function onLog(fn: (l: LogLine) => void): () => void {
   if (inApp) {

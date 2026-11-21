@@ -6,6 +6,10 @@
 //!   cargo run --example forge_cli -- get <port> <area.section.field>      (read-only)
 //!   cargo run --example forge_cli -- set <port> <area.section.field> <json value> [--yes]
 //!       Without --yes it only prints the change. With --yes it writes and reads back.
+//!   cargo run --example forge_cli -- snap <port> <out.json>
+//!       Reads the radio and saves its full state (keys included) to a private file.
+//!   cargo run --example forge_cli -- apply <port> <plan.json> [--yes]
+//!       Writes a plan made by the app's logic (for example a team kit), then reads back.
 //!
 //! Secrets (keys, passwords) are never printed.
 
@@ -136,7 +140,48 @@ fn main() -> anyhow::Result<()> {
             }
             s.close();
         }
-        _ => eprintln!("usage: forge_cli ports | listen <port> [secs] | read <port> | get <port> <path> | set <port> <path> <json> [--yes]"),
+        Some("snap") => {
+            let mut s = Session::new(target(&args[1]));
+            let st = s.read(&log)?;
+            s.close();
+            let out = std::path::Path::new(&args[2]);
+            let tmp = out.with_extension("tmp");
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&st)?)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            }
+            std::fs::rename(&tmp, out)?;
+            println!("saved {} ({}, {})", out.display(), st.node_id, st.owner["long_name"]);
+        }
+        Some("apply") => {
+            let plan: Plan = serde_json::from_str(&std::fs::read_to_string(&args[2])?)?;
+            let mut s = Session::new(target(&args[1]));
+            s.read(&log)?;
+            let changes = s.changes(&plan)?;
+            for c in &changes {
+                let hide = c.path.contains("psk") || c.path.contains("private_key") || c.path.contains("password");
+                if hide {
+                    println!("change {} : <hidden> -> <hidden>", c.path);
+                } else {
+                    println!("change {} : {} -> {}", c.path, c.from, c.to);
+                }
+            }
+            println!("{} change(s)", changes.len());
+            if !args.iter().any(|a| a == "--yes") {
+                println!("Dry run: nothing written. Add --yes to write this plan.");
+                s.close();
+                return Ok(());
+            }
+            let r = s.write(&plan, &log)?;
+            println!("written {} message(s), acked {}, verified {}", r.written, r.acked, r.verified);
+            for m in &r.mismatches {
+                println!("MISMATCH {} : radio has {} wanted {}", m.path, m.from, m.to);
+            }
+            s.close();
+        }
+        _ => eprintln!("usage: forge_cli ports | listen <port> [secs] | read <port> | get <port> <path> | set <port> <path> <json> [--yes] | snap <port> <out.json> | apply <port> <plan.json> [--yes]"),
     }
     Ok(())
 }
