@@ -160,6 +160,7 @@ h2 { font-family: var(--f-head); font-weight: 600; font-size: 17px; margin: 18px
 .connect { max-width: 720px; margin: 40px auto; display: flex; flex-direction: column; gap: 14px; }
 .ports { display: flex; flex-direction: column; gap: 6px; }
 .port { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--rim); border-radius: 9px; background: var(--steel); }
+.port.open { border-color: var(--cool-rim); background: var(--cool-bg); }
 .port small { color: var(--faint); font-family: var(--f-data); }
 table.fw { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.fw th, table.fw td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--rim); }
@@ -170,6 +171,8 @@ table.fw td.mono { font-family: var(--f-data); font-size: 12px; }
 .pill.heat { color: var(--heat); border-color: var(--heat-rim); }
 .banner { border: 1px solid var(--heat-rim); background: var(--heat-bg); color: var(--heat); border-radius: 9px; padding: 10px 12px; line-height: 1.5; }
 .errbox { border: 1px solid var(--bad-rim); background: var(--bad-bg); color: var(--bad); border-radius: 9px; padding: 10px 12px; }
+/* Errors never rely on color alone: night looks can't use red, so they also get a label and a heavy outline. */
+.errbox::before { content: "⚠ Error"; display: block; font-weight: 700; letter-spacing: .04em; margin-bottom: 4px; }
 
 @media (max-width: 1100px) { .main { grid-template-columns: 220px minmax(0, 1fr); } .tray { display: none; } }
 @media (prefers-reduced-motion: reduce) { .sw::after { transition: none; } }
@@ -181,5 +184,6 @@ table.fw td.mono { font-family: var(--f-data); font-size: 12px; }
 /* In the night looks, bold and underline mark what colour marks by day. */
 :root[data-look="red"] .f.chg, :root[data-look="nvg"] .f.chg { border-style: dashed; border-width: 2px; }
 :root[data-look="red"] .f.bad, :root[data-look="nvg"] .f.bad { border-style: double; border-width: 3px; }
+:root[data-look="red"] .errbox, :root[data-look="nvg"] .errbox { border-style: double; border-width: 4px; font-weight: 600; }
 :root[data-look="red"] .d .n, :root[data-look="nvg"] .d .n { text-decoration: underline; font-weight: 600; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

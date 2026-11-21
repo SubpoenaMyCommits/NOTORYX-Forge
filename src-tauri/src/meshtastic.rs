@@ -78,11 +78,32 @@ pub struct Session {
     link: Option<Link>,
     pub state: Option<RadioState>,
     raw: Raw,
+    /// True once the radio has sent at least one Meshtastic frame. Until then we
+    /// don't know what's on the port, so we send it nothing more than the wake-up.
+    spoke_meshtastic: bool,
+}
+
+/// How long a radio gets to send its first Meshtastic frame before we decide
+/// it isn't one (a MeshCore radio, a board in update mode, or another device).
+const FIRST_FRAME_WAIT: Duration = Duration::from_secs(10);
+
+/// The message for a port that never answered like a Meshtastic radio.
+pub fn not_meshtastic_msg(port: &str, heard_text: bool) -> String {
+    let what = if heard_text {
+        "It's sending text, but not Meshtastic data."
+    } else {
+        "It didn't answer at all."
+    };
+    format!(
+        "{port} doesn't look like a Meshtastic radio. {what} It may be a MeshCore radio \
+         (MeshCore programming is coming in a later test build), a board in update mode, \
+         or another USB device. Forge sent it nothing else and let go of the port."
+    )
 }
 
 impl Session {
     pub fn new(target: Target) -> Self {
-        Session { target, link: None, state: None, raw: Raw::default() }
+        Session { target, link: None, state: None, raw: Raw::default(), spoke_meshtastic: false }
     }
 
     fn link(&mut self) -> Result<&mut Link> {
@@ -94,6 +115,9 @@ impl Session {
 
     pub fn close(&mut self) {
         if let Some(mut l) = self.link.take() {
+            if !self.spoke_meshtastic {
+                return; // never a Meshtastic radio: just let go of the port
+            }
             let mut bye = proto::new("ToRadio");
             bye.set_field_by_name("disconnect", PValue::Bool(true));
             let _ = l.send(&bye.encode_to_vec());
@@ -107,7 +131,13 @@ impl Session {
         want.set_field_by_name("want_config_id", PValue::U32(nonce));
         let started = Instant::now();
         let target = self.target.clone();
-        let link = self.link()?;
+        let label = target.label();
+        let mut heard_text = false;
+        // Borrow the link field directly so the spoke flag can be set while it's in use.
+        if self.link.is_none() {
+            self.link = Some(Link::open(&self.target)?);
+        }
+        let link = self.link.as_mut().unwrap();
         link.send(&want.encode_to_vec())?;
 
         let mut st = RadioState { target: Some(target), ..Default::default() };
@@ -115,18 +145,25 @@ impl Session {
         let mut nodes: BTreeMap<u32, DynamicMessage> = BTreeMap::new();
         let deadline = started + Duration::from_secs(45);
         loop {
+            if !self.spoke_meshtastic && started.elapsed() > FIRST_FRAME_WAIT {
+                bail!(not_meshtastic_msg(&label, heard_text));
+            }
             if Instant::now() > deadline {
-                bail!("The radio didn't finish sending its settings. Check the cable and try Read again.");
+                bail!("The radio started sending its settings but didn't finish. Check the cable and try Read again.");
             }
             let Some(chunk) = link.next(Duration::from_millis(500))? else { continue };
             let bytes = match chunk {
                 Chunk::Text(t) => {
+                    heard_text = true;
                     log("radio", &t);
                     continue;
                 }
                 Chunk::Frame(f) => f,
             };
             let Ok(fr) = proto::decode("FromRadio", &bytes) else { continue };
+            if which(&fr).is_some() || get_u32(&fr, "config_complete_id").is_some() {
+                self.spoke_meshtastic = true;
+            }
             let Some((field, inner)) = which(&fr) else {
                 if get_u32(&fr, "config_complete_id") == Some(nonce) {
                     break;
@@ -466,5 +503,30 @@ mod tests {
         let mut out = Vec::new();
         diff_json("x", &json!({"a": 0, "b": false}), &json!({}), &mut out);
         assert!(out.is_empty());
+    }
+
+    /// A device that only prints text (like a radio running other firmware) is
+    /// turned away after the first-frame wait, with a message that says so.
+    #[test]
+    fn a_device_that_never_speaks_meshtastic_is_named_as_such() {
+        use std::io::Write as _;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            for _ in 0..60 {
+                if c.write_all(b"hello from some other firmware\r\n").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+        let mut s = Session::new(Target::Tcp { host: "127.0.0.1".into(), port: Some(port) });
+        let t = Instant::now();
+        let err = s.read(&|_, _| {}).unwrap_err().to_string();
+        assert!(err.contains("doesn't look like a Meshtastic radio"), "{err}");
+        assert!(err.contains("sending text"), "{err}");
+        assert!(t.elapsed() < Duration::from_secs(20));
+        assert!(!s.spoke_meshtastic);
     }
 }

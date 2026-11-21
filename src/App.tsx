@@ -3,7 +3,7 @@ import { api, inApp, onLog } from "./api";
 import { changes as listChanges, clone, draftOf, isSecretPath, planFor, pretty, setPath } from "./model";
 import { START, sectionGroups, type Group } from "./groups";
 import { GroupView, validate, type Ctx } from "./Editor";
-import { ConnectView, FirmwareView, SnapshotsView } from "./Views";
+import { ConnectView, FirmwareView, SnapshotsView, rememberPortName } from "./Views";
 import { LookPicker } from "./Looks";
 import type { Change, Json, LogLine, Obj, Plan, RadioState, Schema, Target, WriteResult } from "./types";
 
@@ -33,6 +33,7 @@ export default function App() {
     setBusy(true); setError("");
     try {
       const { id, state } = await api.connect(t);
+      if (t.kind === "serial") rememberPortName(t.port, String(state.owner.long_name ?? state.node_id));
       setRadios((rs) => [...rs.filter((r) => r.id !== id), { id, read: state, draft: draftOf(state) }]);
       setCur(id); setTab("program");
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
@@ -126,7 +127,9 @@ export default function App() {
         </>}
       </div>
 
-      {tab === "radios" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><ConnectView onConnect={connect} busy={busy} error={error} /></div>}
+      {tab === "radios" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><ConnectView onConnect={connect} busy={busy} error={error}
+          open={Object.fromEntries(radios.map((r) => [r.id, String(r.read.owner.long_name ?? r.read.node_id)]))}
+          onShow={(id) => { setCur(id); setTab("program"); }} /></div>}
       {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView /></div>}
       {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><FirmwareView /></div>}
       {tab === "program" && radio && schema && (

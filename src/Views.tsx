@@ -2,8 +2,30 @@ import { useEffect, useMemo, useState } from "react";
 import { api, inApp, pickFile } from "./api";
 import type { Pack, PortInfo, SnapshotEntry, Target, Uf2Drive } from "./types";
 
-export function ConnectView({ onConnect, busy, error }: { onConnect: (t: Target) => void; busy: boolean; error: string }) {
+const NAMES_KEY = "forge.portNames";
+
+/** Remember which radio was last read on each port, so identical USB names can be told apart. */
+export function rememberPortName(port: string, name: string) {
+  try {
+    const m = JSON.parse(localStorage.getItem(NAMES_KEY) ?? "{}");
+    m[port] = name;
+    localStorage.setItem(NAMES_KEY, JSON.stringify(m));
+  } catch { /* nothing to remember with */ }
+}
+
+function lastNames(): Record<string, string> {
+  try { return JSON.parse(localStorage.getItem(NAMES_KEY) ?? "{}"); } catch { return {}; }
+}
+
+export function ConnectView({ onConnect, onShow, open, busy, error }: {
+  onConnect: (t: Target) => void;
+  onShow: (id: string) => void;
+  open: Record<string, string>;
+  busy: boolean;
+  error: string;
+}) {
   const [ports, setPorts] = useState<PortInfo[]>([]);
+  const last = useMemo(lastNames, [open]);
   const [host, setHost] = useState("");
   const scan = () => api.listPorts().then(setPorts).catch(() => setPorts([]));
   useEffect(() => { scan(); }, []);
@@ -18,12 +40,25 @@ export function ConnectView({ onConnect, busy, error }: { onConnect: (t: Target)
         {error && <div className="errbox">{error}</div>}
         <div className="ports">
           {ports.length === 0 && <p className="empty">No USB radios found. Check the cable is a data cable, then press Rescan.</p>}
-          {ports.map((p) => (
-            <div className="port" key={p.port}>
-              <div><div>{p.label}{p.likely_radio && <span className="pill cool" style={{ marginLeft: 8 }}>radio chip</span>}</div><small>{p.port}</small></div>
-              <button className="btn" disabled={busy} onClick={() => onConnect({ kind: "serial", port: p.port })}>{busy ? "Reading…" : "Open and read"}</button>
-            </div>
-          ))}
+          {ports.map((p) => {
+            const isOpen = p.port in open;
+            const name = open[p.port] ?? last[p.port];
+            return (
+              <div className={`port${isOpen ? " open" : ""}`} key={p.port}>
+                <div>
+                  <div>
+                    {name ? <b>{name}</b> : p.label}
+                    {isOpen && <span className="pill cool" style={{ marginLeft: 8 }}>● open</span>}
+                    {p.likely_radio && <span className="pill" style={{ marginLeft: 8 }}>{name ? p.label : "radio chip"}</span>}
+                  </div>
+                  <small>{p.port}{name && !isOpen ? " · last read here" : ""}</small>
+                </div>
+                {isOpen
+                  ? <button className="btn" onClick={() => onShow(p.port)}>Show settings</button>
+                  : <button className="btn" disabled={busy} onClick={() => onConnect({ kind: "serial", port: p.port })}>{busy ? "Reading…" : "Open and read"}</button>}
+              </div>
+            );
+          })}
         </div>
         <div className="row" style={{ justifyContent: "flex-start" }}>
           <button className="btn" onClick={scan}>↻ Rescan</button>
@@ -70,7 +105,14 @@ export function FirmwareView() {
   const [drives, setDrives] = useState<Uf2Drive[]>([]);
   const [msg, setMsg] = useState("");
   const load = () => api.firmwarePacks().then(setPacks).catch(() => setPacks([]));
-  useEffect(() => { load(); api.uf2Drives().then(setDrives); }, []);
+  useEffect(() => { load(); }, []);
+  // Watch for a board in update mode, so Copy to board is only offered when there is one.
+  useEffect(() => {
+    const look = () => api.uf2Drives().then(setDrives).catch(() => setDrives([]));
+    look();
+    const t = setInterval(look, 3000);
+    return () => clearInterval(t);
+  }, []);
   const pack = packs[0];
   const system = pack?.manifest.systems.find((s) => s.system === sys);
   const rows = useMemo(() => (system?.targets ?? []).filter((t) => `${t.board} ${t.name ?? ""} ${t.role ?? ""} ${t.variant ?? ""} ${t.platform ?? ""}`.toLowerCase().includes(q.toLowerCase())), [system, q]);
@@ -122,7 +164,9 @@ export function FirmwareView() {
                   <td>{t.name ?? t.board}</td>
                   <td>{sys === "meshcore" ? (t.variant ?? t.role ?? "").replace(/_/g, " ") : t.platform}</td>
                   <td className="mono">{t.files.map((f) => `${f.part ?? "file"} ${MB(f.size)}`).join(" · ")}</td>
-                  <td>{uf2 ? <button className="btn small" disabled={!inApp} onClick={() => flash(uf2.file, uf2.sha256)}>Copy to board</button> : <span className="pill heat">ESP32 flashing: next build</span>}</td>
+                  <td>{uf2 ? <button className="btn small" disabled={!inApp || drives.length === 0}
+                    title={drives.length ? `Copy to ${drives[0].name}` : "Put the board in update mode first (double-tap reset). Forge checks every few seconds."}
+                    onClick={() => flash(uf2.file, uf2.sha256)}>Copy to board</button> : <span className="pill heat">ESP32 flashing: next build</span>}</td>
                 </tr>
               );
             })}
