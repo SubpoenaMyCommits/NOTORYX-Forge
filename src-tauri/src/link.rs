@@ -326,6 +326,15 @@ pub struct PortInfo {
 /// WCH CH34x, FTDI, Nordic / Adafruit / RAK / Seeed nRF52 bootloaders, Raspberry Pi).
 const RADIO_VIDS: &[u16] = &[0x303a, 0x10c4, 0x1a86, 0x0403, 0x239a, 0x1915, 0x2886, 0x2e8a];
 
+/// Linux lists every built-in serial port (/dev/ttyS0..31 on a PC, the
+/// Raspberry Pi's GPIO UART as ttyAMA0/ttyS0) whether or not anything is
+/// attached. Radios plug in over USB, so these only clutter the list.
+fn built_in_uart(name: &str) -> bool {
+    ["/dev/ttyS", "/dev/ttyAMA", "/dev/ttyAML", "/dev/ttymxc", "/dev/ttySAC"]
+        .iter()
+        .any(|pre| name.strip_prefix(pre).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+}
+
 pub fn list_ports() -> Vec<PortInfo> {
     let mut out: Vec<PortInfo> = serialport::available_ports()
         .unwrap_or_default()
@@ -333,6 +342,7 @@ pub fn list_ports() -> Vec<PortInfo> {
         // macOS lists each device twice; the cu.* node is the one to open.
         .filter(|p| !p.port_name.starts_with("/dev/tty."))
         .filter(|p| !p.port_name.contains("Bluetooth") && !p.port_name.contains("debug-console"))
+        .filter(|p| matches!(p.port_type, serialport::SerialPortType::UsbPort(_)) || !built_in_uart(&p.port_name))
         .map(|p| match p.port_type {
             serialport::SerialPortType::UsbPort(u) => {
                 let name = u.product.clone().or(u.manufacturer.clone()).unwrap_or_else(|| "USB serial".into());
@@ -354,6 +364,16 @@ pub fn list_ports() -> Vec<PortInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hides_built_in_linux_uarts() {
+        for n in ["/dev/ttyS0", "/dev/ttyS31", "/dev/ttyAMA0", "/dev/ttyAMA10"] {
+            assert!(built_in_uart(n), "{n}");
+        }
+        for n in ["/dev/ttyUSB0", "/dev/ttyACM0", "/dev/cu.usbmodem1101", "COM3", "/dev/ttyS", "/dev/ttySerial"] {
+            assert!(!built_in_uart(n), "{n}");
+        }
+    }
 
     #[test]
     fn deframer_splits_frames_and_text() {
