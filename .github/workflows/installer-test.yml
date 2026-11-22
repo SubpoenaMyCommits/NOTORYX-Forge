@@ -1,0 +1,210 @@
+# Installs a published release on real Windows, Linux, Raspberry Pi-style
+# (Debian arm64) and macOS machines, starts the app, checks it stays up and
+# saves a screenshot of each. Run it from the Actions tab with a release tag.
+name: Installer test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag on NOTORYX-Forge-Releases
+        required: true
+        default: v0.1.0-test.4
+  pull_request:
+    paths:
+      - .github/workflows/installer-test.yml
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || 'v0.1.0-test.4' }}
+  RELEASES: TheLogsAreScreaming/NOTORYX-Forge-Releases
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Ubuntu 24.04 deb", runner: ubuntu-24.04, image: "ubuntu:24.04", arch: amd64, kind: deb }
+          - { name: "Ubuntu 22.04 deb", runner: ubuntu-24.04, image: "ubuntu:22.04", arch: amd64, kind: deb }
+          - { name: "Debian 12 deb", runner: ubuntu-24.04, image: "debian:bookworm", arch: amd64, kind: deb }
+          - { name: "Ubuntu 24.04 AppImage", runner: ubuntu-24.04, image: "ubuntu:24.04", arch: amd64, kind: appimage }
+          - { name: "Pi OS Bookworm (Debian 12 arm64) deb", runner: ubuntu-24.04-arm, image: "debian:bookworm", arch: arm64, kind: deb }
+          - { name: "Pi OS Trixie (Debian 13 arm64) deb", runner: ubuntu-24.04-arm, image: "debian:trixie", arch: arm64, kind: deb }
+    steps:
+      - name: Tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq curl ca-certificates xvfb imagemagick procps file >/dev/null
+      - name: Download and check
+        run: |
+          mkdir dl && cd dl
+          base="https://github.com/$RELEASES/releases/download/$TAG"
+          v="${TAG#v}"
+          if [ "${{ matrix.kind }}" = deb ]; then f="NOTORYX-Forge_${v}_${{ matrix.arch }}.deb"; else f="NOTORYX-Forge_${v}_amd64.AppImage"; fi
+          curl -fsSLO "$base/$f"
+          curl -fsSLO "$base/SHA256SUMS"
+          grep " $f\$" SHA256SUMS | sha256sum -c -
+          echo "FILE=$PWD/$f" >> "$GITHUB_ENV"
+      - name: Install
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if [ "${{ matrix.kind }}" = deb ]; then
+            apt-get install -y -qq "$FILE" >/dev/null
+            dpkg -s notoryx-forge | grep -E '^(Version|Architecture|Status)'
+            bin=$(dpkg -L notoryx-forge | grep -E '^/usr/bin/' | head -1)
+            ls /usr/share/applications/ | grep -i forge
+            test -f "$(dpkg -L notoryx-forge | grep 'firmware/manifest.json' | head -1)"
+            echo "firmware pack installed"
+          else
+            # The AppImage needs FUSE, which containers lack; extract-and-run is the documented fallback.
+            apt-get install -y -qq libgtk-3-0 libwebkit2gtk-4.1-0 >/dev/null || true
+            chmod +x "$FILE"
+            bin="$FILE"
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
+          fi
+          file -L "$bin"
+          echo "BIN=$bin" >> "$GITHUB_ENV"
+      - name: Start and screenshot
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          export DISPLAY=:99
+          sleep 2
+          "$BIN" > app.log 2>&1 &
+          pid=$!
+          sleep 25
+          mkdir -p shots
+          import -window root "shots/${{ matrix.arch }}-${{ matrix.kind }}-$(echo '${{ matrix.image }}' | tr ':/' '--').png" || true
+          echo "--- app output ---"; tail -40 app.log
+          if ! kill -0 $pid 2>/dev/null && ! pgrep -f notoryx-forge >/dev/null; then
+            echo "::error::The app exited within 25 seconds"; exit 1
+          fi
+          if grep -qiE 'panicked|segmentation|core dumped' app.log; then echo "::error::The app crashed"; exit 1; fi
+          echo "App still running after 25 s"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shot-linux-${{ matrix.arch }}-${{ matrix.kind }}-${{ strategy.job-index }}
+          path: |
+            shots/
+            app.log
+
+  windows:
+    name: Windows ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - name: Download and check
+        shell: pwsh
+        run: |
+          $v = $env:TAG.Substring(1)
+          $f = "NOTORYX-Forge_${v}_x64-setup.exe"
+          $base = "https://github.com/$env:RELEASES/releases/download/$env:TAG"
+          Invoke-WebRequest "$base/$f" -OutFile $f
+          Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
+          $want = (Get-Content SHA256SUMS | Where-Object { $_ -match [regex]::Escape($f) + '$' }).Split(' ')[0]
+          $got = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "checksum mismatch" }
+          "checksum OK"
+          "SETUP=$PWD\$f" | Out-File $env:GITHUB_ENV -Append
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $p = Start-Process $env:SETUP -ArgumentList "/S" -Wait -PassThru
+          "installer exit code $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "installer failed" }
+          $dir = Join-Path $env:LOCALAPPDATA "NOTORYX Forge"
+          Get-ChildItem $dir | Select-Object Name, Length
+          $exe = Get-ChildItem $dir -Filter *.exe | Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $exe) { throw "app exe not found" }
+          if (-not (Get-ChildItem $dir -Recurse -Filter manifest.json | Where-Object { $_.FullName -match 'firmware' })) { throw "firmware pack missing" }
+          "firmware pack installed"
+          $lnk = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter "*Forge*.lnk"
+          "Start menu: $($lnk.Name)"
+          "EXE=$($exe.FullName)" | Out-File $env:GITHUB_ENV -Append
+          "DIR=$dir" | Out-File $env:GITHUB_ENV -Append
+      - name: Start and screenshot
+        shell: pwsh
+        run: |
+          $p = Start-Process $env:EXE -PassThru
+          Start-Sleep 25
+          New-Item -ItemType Directory shots | Out-Null
+          try {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("shots\${{ matrix.os }}.png")
+          } catch { "screenshot failed: $_" }
+          if ($p.HasExited) { throw "The app exited within 25 seconds (code $($p.ExitCode))" }
+          "App still running after 25 s; main window title: '$((Get-Process -Id $p.Id).MainWindowTitle)'"
+          Stop-Process -Id $p.Id -Force
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          $u = Get-ChildItem $env:DIR -Filter "uninstall*.exe" | Select-Object -First 1
+          Start-Process $u.FullName -ArgumentList "/S" -Wait
+          Start-Sleep 5
+          if (Get-ChildItem $env:DIR -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'uninstall' }) { throw "app still installed" }
+          "uninstalled cleanly"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shot-${{ matrix.os }}
+          path: shots/
+
+  macos:
+    name: macOS ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15]
+    steps:
+      - name: Download, check and install
+        run: |
+          v="${TAG#v}"; f="NOTORYX-Forge_${v}_universal.dmg"
+          base="https://github.com/$RELEASES/releases/download/$TAG"
+          curl -fsSLO "$base/$f"; curl -fsSLO "$base/SHA256SUMS"
+          grep " $f\$" SHA256SUMS | shasum -a 256 -c -
+          mnt=$(hdiutil attach -nobrowse -readonly "$f" | awk -F'\t' '/\/Volumes\//{print $NF}')
+          ditto "$mnt/NOTORYX Forge.app" "$HOME/Applications/NOTORYX Forge.app"
+          hdiutil detach "$mnt" -quiet
+          app="$HOME/Applications/NOTORYX Forge.app"
+          defaults read "$app/Contents/Info" CFBundleShortVersionString
+          lipo -archs "$app/Contents/MacOS/"*
+          codesign --verify --deep "$app" && echo "signature structure OK"
+      - name: Start and screenshot
+        run: |
+          app="$HOME/Applications/NOTORYX Forge.app"
+          "$app/Contents/MacOS/"* > app.log 2>&1 &
+          pid=$!
+          sleep 25
+          mkdir -p shots; screencapture -x shots/macos.png || true
+          tail -20 app.log
+          kill -0 $pid || { echo "::error::The app exited within 25 seconds"; exit 1; }
+          echo "App still running after 25 s"; kill $pid
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shot-macos
+          path: |
+            shots/
+            app.log
