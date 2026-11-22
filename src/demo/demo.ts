@@ -170,13 +170,13 @@ export async function espFlash(mode: EspMode): Promise<EspResult> {
 import type { McPlan, McState, McWriteResult } from "../mc";
 const mcRadios = new Map<string, McState>();
 const mcSample = (n: number): McState => ({
-  kind: n === 1 ? "repeater" : "companion", read_at: new Date().toISOString(), node_id: n === 1 ? "c0ffee01" : "75b1f104",
-  public_key: n === 1 ? "c0ffee01" + "0".repeat(56) : "75b1f104" + "0".repeat(56), firmware: "v1.18.0-81dbae5", build_date: "15-Oct-2026",
+  kind: n === 1 ? "repeater" : "companion", read_at: new Date().toISOString(), node_id: n === 1 ? "c0ffee01" : "d00dfeed",
+  public_key: n === 1 ? "c0ffee01" + "0".repeat(56) : "d00dfeed" + "0".repeat(56), firmware: "v1.18.0-81dbae5", build_date: "15-Oct-2026",
   board: "Heltec V3 (demo)", protocol: 14, max_channels: 8, lat: 0, lon: 0, ble_pin: 0, max_tx: 22,
   settings: n === 1
     ? { name: "Ridge Rptr", radio: "910.5250244,62.5,7,5", tx: "22", af: "1.0", rxdelay: "0.0", txdelay: "0.5", "direct.txdelay": "0.2", "multi.acks": "0", "path.hash.mode": "0",
         repeat: "on", "advert.interval": "120", "flood.advert.interval": "12", "flood.max": "64", "owner.info": "", "loop.detect": "off", "allow.read.only": "off", "guest.password": "", role: "repeater", lat: "0.0", lon: "0.0" }
-    : { name: "75B1F104", radio: "910.5250244,62.5,7,5", tx: "22", af: "1.0", rxdelay: "0.0", txdelay: "0.5", "direct.txdelay": "0.2", "multi.acks": "0", "path.hash.mode": "0", "tz.offset": "0" },
+    : { name: "D00DFEED", radio: "910.5250244,62.5,7,5", tx: "22", af: "1.0", rxdelay: "0.0", txdelay: "0.5", "direct.txdelay": "0.2", "multi.acks": "0", "path.hash.mode": "0", "tz.offset": "0" },
   channels: n === 1 ? [] : [{ index: 0, name: "Public", secret: "izOH6cXN6mrJ5e26oRXNcg==" }, ...[1, 2, 3, 4, 5, 6, 7].map((i) => ({ index: i, name: "", secret: "AAAAAAAAAAAAAAAAAAAAAA==" }))],
 });
 export async function mcConnect(t: Target) {

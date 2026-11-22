@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { EMPTY_KEY, PRESETS, PUBLIC_KEY, checkMc, checkMcKit, draftOfMc, mcChanges, mcKitDraft, newMcKit, parseMcKit, planForMc, sameValue, splitRadio, type McState } from "./mc";
 
 const companion = (): McState => ({
-  kind: "companion", read_at: "", node_id: "75b1f104", public_key: "75b1f104aa", firmware: "v1.18.0", build_date: "", board: "Heltec V3", protocol: 14,
-  settings: { name: "75B1F104", radio: "869.6179809,62.5,8,5", tx: "22", af: "1.0", "path.hash.mode": "0" },
+  kind: "companion", read_at: "", node_id: "d00dfeed", public_key: "d00dfeedaa", firmware: "v1.18.0", build_date: "", board: "Heltec V3", protocol: 14,
+  settings: { name: "D00DFEED", radio: "869.6179809,62.5,8,5", tx: "22", af: "1.0", "path.hash.mode": "0" },
   channels: [{ index: 0, name: "Public", secret: PUBLIC_KEY }, ...[1, 2, 3].map((i) => ({ index: i, name: "", secret: EMPTY_KEY }))],
   max_channels: 4, lat: 0, lon: 0, ble_pin: 0, max_tx: 22,
 });
