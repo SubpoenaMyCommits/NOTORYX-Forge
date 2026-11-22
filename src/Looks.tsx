@@ -1,27 +1,10 @@
 import { useEffect, useState } from "react";
-
-export type Look = "forge" | "day" | "red" | "nvg";
-
-export const LOOKS: { id: Look; name: string; hint: string }[] = [
-  { id: "forge", name: "Forge (dark)", hint: "The normal dark look." },
-  { id: "day", name: "Daylight", hint: "Light and high-contrast for sun or a bright room." },
-  { id: "red", name: "Red night", hint: "Red on black, keeps your eyes dark-adapted." },
-  { id: "nvg", name: "Night-vision safe", hint: "Dim blue-green with no red or orange, for use with night-vision goggles." },
-];
+import { FRESH, LOOKS, isNight, parseSaved, pick, toggleNight, type Look, type LookState } from "./lookState";
 
 const KEY = "forge.look";
-const isNight = (l: Look) => l === "red" || l === "nvg";
 
-function load(): { look: Look; dim: number; lastNight: Look } {
-  try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    const look = LOOKS.some((l) => l.id === v.look) ? (v.look as Look) : "forge";
-    const dim = typeof v.dim === "number" ? Math.min(1, Math.max(0.2, v.dim)) : 0.7;
-    const lastNight = v.lastNight === "nvg" ? "nvg" : "red";
-    return { look, dim, lastNight };
-  } catch {
-    return { look: "forge", dim: 0.7, lastNight: "red" };
-  }
+function load(): LookState {
+  try { return parseSaved(localStorage.getItem(KEY)); } catch { return { ...FRESH }; }
 }
 
 function apply(look: Look, dim: number) {
@@ -45,20 +28,20 @@ export function LookPicker() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        setS((x) => (isNight(x.look) ? { ...x, look: "forge" } : { ...x, look: x.lastNight }));
+        setS(toggleNight);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const cur = LOOKS.find((l) => l.id === s.look)!;
+  const cur = LOOKS.find((l) => l.id === s.look) ?? LOOKS[0];
   return (
     <div className="looks">
       <label htmlFor="look" className="sr-only">Look</label>
       <select id="look" value={s.look} title={`${cur.hint} Ctrl+Shift+N switches night look on and off.`}
         onChange={(e) => {
           const look = e.target.value as Look;
-          setS((x) => ({ ...x, look, lastNight: isNight(look) ? look : x.lastNight }));
+          setS((x) => pick(x, look));
         }}>
         {LOOKS.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
       </select>

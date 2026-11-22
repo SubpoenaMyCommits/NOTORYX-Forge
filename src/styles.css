@@ -1,18 +1,31 @@
-/* Single dark look by design: a bench tool used in a workshop or a truck cab. */
-/* Looks. Default is the dark Forge look; the night looks are for working in the
+/* Looks. Default is BLACKOUT, the NOTORYX monochrome look: matte #080808,
+   charcoal #242424, gunmetal #484848, steel, frost #E8E8E8. Colour is kept only
+   where it carries meaning: amber = changed / warning / write, teal = good /
+   read / verified / connected, red = error, plus the write/flash progress bar.
+   Secondary text is a lighter steel (#B0B0B0, #A4A4A4) because #888888 only
+   reaches 4.4:1 on charcoal; every text and status colour is at least 4.5:1 on every BLACKOUT surface.
+   "forge" is the original orange look; the night looks are for working in the
    dark: "red" keeps your eyes dark-adapted, "nvg" is dim blue-green with no red
    or orange, which night-vision goggles turn into glare. Status never relies on
    colour alone: every state also has a symbol or a word. */
 :root {
   color-scheme: dark;
+  --ink: #080808; --steel: #242424; --plate: #2e2e2e; --rim: #484848; --rim2: #5c5c5c;
+  --text: #e8e8e8; --dim: #b0b0b0; --faint: #a4a4a4;
+  --molten: #e8e8e8; --molten-bg: #333333; --on-hot: #080808; --heat: #f2b84b; --heat-bg: #2e2412; --heat-rim: #6a5220;
+  --cool: #4fd1c5; --cool-bg: #10302e; --cool-rim: #1f4d49; --bad: #ff6b6b; --bad-bg: #3a1616; --bad-rim: #6b2a2a;
+  --scrim: rgba(0, 0, 0, .78); --icon-filter: none; --progress: var(--cool);
+  --f-ui: "Barlow", "Segoe UI", system-ui, sans-serif;
+  --f-head: "Barlow Semi Condensed", "Barlow", "Segoe UI", system-ui, sans-serif;
+  --f-data: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+:root[data-look="forge"] {
+  color-scheme: dark;
   --ink: #0d1117; --steel: #141b23; --plate: #1a232d; --rim: #26323e; --rim2: #33424f;
   --text: #e6ecf1; --dim: #93a3b1; --faint: #6b7b88;
   --molten: #ff7a3d; --molten-bg: #3a1f12; --on-hot: #1b0c04; --heat: #f2b84b; --heat-bg: #2e2412; --heat-rim: #6a5220;
   --cool: #4fd1c5; --cool-bg: #10302e; --cool-rim: #1f4d49; --bad: #ff6b6b; --bad-bg: #3a1616; --bad-rim: #6b2a2a;
-  --scrim: rgba(5, 8, 11, .75); --icon-filter: none;
-  --f-ui: "Barlow", "Segoe UI", system-ui, sans-serif;
-  --f-head: "Barlow Semi Condensed", "Barlow", "Segoe UI", system-ui, sans-serif;
-  --f-data: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  --scrim: rgba(5, 8, 11, .75); --icon-filter: none; --progress: var(--molten);
 }
 :root[data-look="day"] {
   color-scheme: light;
@@ -20,7 +33,7 @@
   --text: #15120e; --dim: #4d463c; --faint: #6f675b;
   --molten: #c2410c; --molten-bg: #fde3d3; --on-hot: #ffffff; --heat: #8a5a00; --heat-bg: #fdf0cf; --heat-rim: #d9a93a;
   --cool: #0f6e64; --cool-bg: #d8f1ee; --cool-rim: #8fcfc6; --bad: #b42318; --bad-bg: #fde4e1; --bad-rim: #e8a49c;
-  --scrim: rgba(40, 32, 20, .45);
+  --scrim: rgba(40, 32, 20, .45); --progress: var(--molten);
 }
 :root[data-look="red"] {
   color-scheme: dark;
@@ -28,7 +41,7 @@
   --text: #d22a1a; --dim: #9a1d12; --faint: #6e150d;
   --molten: #c01f10; --molten-bg: #240302; --on-hot: #000000; --heat: #e0331f; --heat-bg: #1c0201; --heat-rim: #5a0a04;
   --cool: #b3241a; --cool-bg: #120000; --cool-rim: #3d0303; --bad: #ff3a24; --bad-bg: #2a0200; --bad-rim: #7a0c05;
-  --scrim: rgba(0, 0, 0, .85); --icon-filter: grayscale(1) sepia(1) saturate(6) hue-rotate(-40deg) brightness(.55);
+  --scrim: rgba(0, 0, 0, .85); --icon-filter: grayscale(1) sepia(1) saturate(6) hue-rotate(-40deg) brightness(.55); --progress: var(--molten);
 }
 :root[data-look="nvg"] {
   color-scheme: dark;
@@ -36,7 +49,7 @@
   --text: #3fae86; --dim: #2b7a5f; --faint: #1d5442;
   --molten: #2f9c78; --molten-bg: #001a12; --on-hot: #000000; --heat: #5cc49d; --heat-bg: #001510; --heat-rim: #0b4433;
   --cool: #3fae86; --cool-bg: #000d09; --cool-rim: #022219; --bad: #8fe0c0; --bad-bg: #00140f; --bad-rim: #1f6f55;
-  --scrim: rgba(0, 0, 0, .88); --icon-filter: grayscale(1) sepia(1) saturate(3) hue-rotate(110deg) brightness(.45);
+  --scrim: rgba(0, 0, 0, .88); --icon-filter: grayscale(1) sepia(1) saturate(3) hue-rotate(110deg) brightness(.45); --progress: var(--molten);
 }
 /* Night brightness: a whole-window dimmer, so nothing outshines the rest. */
 .app { filter: brightness(var(--night-dim, 1)); }
@@ -215,7 +228,7 @@ table.fw td.mono { font-family: var(--f-data); font-size: 12px; }
 .espport.on { border-color: var(--molten); background: var(--molten-bg); }
 .espport input { margin-top: 3px; }
 .bar-track { height: 8px; border-radius: 4px; background: var(--ink); border: 1px solid var(--rim); overflow: hidden; margin-top: 6px; }
-.bar-fill { height: 100%; background: var(--molten); transition: width .15s; }
+.bar-fill { height: 100%; background: var(--progress, var(--molten)); transition: width .15s; }
 .banner.ok { border-color: var(--cool-rim); background: var(--cool-bg); color: var(--cool); }
 :root[data-look="red"] .espport.on, :root[data-look="nvg"] .espport.on { border-width: 2px; }
 .d .mono { font-family: var(--f-data); font-size: 12px; color: var(--dim); }
