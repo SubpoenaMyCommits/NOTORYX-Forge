@@ -53,7 +53,7 @@ pub fn connect_help(e: &str) -> String {
     if l.contains("removed pairing") || l.contains("pairing information") || l.contains("authentication") {
         "This computer still has an old Bluetooth pairing for this radio, but the radio has forgotten it \
          (it was reset or reflashed). Open your computer's Bluetooth settings, remove (forget) the radio, \
-         then connect again and enter its PIN."
+         then connect again and enter its PIN. It may be listed under the name it had before it was reflashed."
             .into()
     } else {
         format!("Couldn't connect over Bluetooth: {e}. If the radio is connected to a phone, disconnect it there first.")
@@ -124,6 +124,10 @@ fn dbg(msg: impl AsRef<str>) {
 
 /// How long to wait for someone to type the PIN.
 const PAIRING_WAIT: Duration = Duration::from_secs(120);
+/// Where macOS shows its Bluetooth PIN request; easy to miss.
+const MAC_HINT: &str = "On a Mac the request appears as a notification in the top-right corner: click it to type the PIN, within about 30 seconds.";
+/// The radio gave up waiting for the PIN and the link is gone for good.
+const GAVE_UP: &str = "The radio stopped waiting for its PIN and closed the Bluetooth connection. Connect again and enter the PIN when your computer asks (123456 unless you changed it, or the number on the radio's screen). On a Mac the request appears as a notification in the top-right corner: click it to type the PIN, within about 30 seconds.";
 /// Wait this long after the prompt appears before asking again.
 const FIRST_RETRY: Duration = Duration::from_secs(20);
 const RETRY_EVERY: Duration = Duration::from_secs(10);
@@ -131,6 +135,9 @@ const RETRY_EVERY: Duration = Duration::from_secs(10);
 /// A request that needs an encrypted (paired) link.
 /// ToRadio { heartbeat: {} } (field 7, empty message).
 const HEARTBEAT: [u8; 2] = [0x3a, 0x00];
+/// MeshCore's device query (command 22, app protocol 3). The radio only answers
+/// with its model and firmware version, and Forge skips replies it didn't ask for.
+const MC_DEVICE_QUERY: [u8; 2] = [22, 3];
 
 enum Probe {
     Read(Characteristic),
@@ -155,7 +162,7 @@ async fn secure(p: &Peripheral, probe: Probe) -> Result<()> {
     };
     let what = match &probe {
         Probe::Read(_) => "read probe",
-        Probe::Write(..) => "heartbeat probe",
+        Probe::Write(..) => "pairing probe",
         Probe::Subscribe(_) => "subscribe",
     };
     let first = match attempt().await {
@@ -169,20 +176,47 @@ async fn secure(p: &Peripheral, probe: Probe) -> Result<()> {
     if !needs_pairing(&first) {
         bail!("Bluetooth request failed: {first}");
     }
-    eprintln!("[bluetooth] The radio needs pairing. Enter its PIN in your computer's prompt (123456 unless it was changed, or the number on the radio's screen).");
+    eprintln!("[bluetooth] The radio needs pairing. Enter its PIN in your computer's prompt (123456 unless it was changed, or the number on the radio's screen). {}", MAC_HINT);
     let start = Instant::now();
     let mut next_try = start + FIRST_RETRY;
     let mut last = first;
+    let mut dropped = false;
+    let mut gone = 0;
     while start.elapsed() < PAIRING_WAIT {
         tokio::time::sleep(Duration::from_millis(500)).await;
         if !p.is_connected().await.unwrap_or(false) {
             // Some radios drop the link once bonding finishes; the next connection is encrypted.
-            eprintln!("[bluetooth] The radio restarted the connection; reconnecting.");
-            if p.connect().await.is_ok() && p.discover_services().await.is_ok() {
-                next_try = Instant::now();
-            } else {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                continue;
+            if !dropped {
+                eprintln!("[bluetooth] The radio restarted the connection; reconnecting.");
+                dropped = true;
+            }
+            match p.connect().await {
+                Ok(()) => match p.discover_services().await {
+                    Ok(()) => {
+                        dbg("reconnected");
+                        dropped = false;
+                        gone = 0;
+                        next_try = Instant::now();
+                    }
+                    Err(e) => {
+                        dbg(format!("reconnect discovery: {e}"));
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        continue;
+                    }
+                },
+                Err(e) => {
+                    dbg(format!("reconnect: {e}"));
+                    // macOS forgets a radio that dropped the link before pairing finished;
+                    // retrying the same handle can never work, so stop and say why.
+                    if e.to_string().to_ascii_lowercase().contains("no longer available") {
+                        gone += 1;
+                        if gone >= 3 {
+                            bail!(GAVE_UP);
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
             }
         }
         if Instant::now() < next_try {
@@ -204,7 +238,7 @@ async fn secure(p: &Peripheral, probe: Probe) -> Result<()> {
     }
     bail!(
         "Bluetooth pairing didn't finish within {} s ({last}). Enter the radio's PIN when your computer asks \
-         (123456 unless you changed it, or the number on the radio's screen), then try again.",
+         (123456 unless you changed it, or the number on the radio's screen), then try again. {MAC_HINT}",
         PAIRING_WAIT.as_secs()
     )
 }
@@ -240,7 +274,7 @@ impl BleWire {
             };
             let _ = a.stop_scan().await;
             dbg("connecting");
-            p.connect().await.map_err(|e| anyhow!(connect_help(&e.to_string())))?;
+            p.connect().await.map_err(|e| { dbg(format!("connect raw: {e:?}")); anyhow!(connect_help(&e.to_string())) })?;
             dbg("connected");
             p.discover_services().await?;
             let chars = p.characteristics();
@@ -265,6 +299,11 @@ impl BleWire {
                 // Reads can be refused separately until encryption is up; check them too.
                 // FromRadio is empty until Forge asks for the config, so this has no side effects.
                 secure(&p, Probe::Read(from.clone())).await?;
+            } else {
+                // MeshCore protects the RX characteristic. Probe it before subscribing,
+                // so the radio's reply to the probe isn't delivered, and so a link the
+                // radio restarts after bonding is reconnected before the real requests.
+                secure(&p, Probe::Write(to.clone(), MC_DEVICE_QUERY.to_vec())).await?;
             }
             let notes = p.notifications().await?;
             if let Some(n) = notify {
@@ -464,6 +503,11 @@ mod tests {
         let mut m = crate::proto::new("ToRadio");
         m.set_field_by_name("heartbeat", prost_reflect::Value::Message(crate::proto::new("Heartbeat")));
         assert_eq!(m.encode_to_vec(), super::HEARTBEAT.to_vec());
+    }
+
+    #[test]
+    fn meshcore_probe_is_a_device_query() {
+        assert_eq!(super::MC_DEVICE_QUERY, [crate::meshcore::CMD_DEVICE_QUERY, crate::meshcore::APP_PROTOCOL]);
     }
 
     #[test]

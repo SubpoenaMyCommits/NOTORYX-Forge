@@ -23,7 +23,7 @@ use crate::link::{open_wire, Target, Wire};
 const CMD_APP_START: u8 = 1;
 const CMD_SET_ADVERT_LATLON: u8 = 14;
 const CMD_REBOOT: u8 = 19;
-const CMD_DEVICE_QUERY: u8 = 22;
+pub(crate) const CMD_DEVICE_QUERY: u8 = 22;
 const CMD_GET_CHANNEL: u8 = 31;
 const CMD_SET_CHANNEL: u8 = 32;
 const CMD_SET_DEVICE_PIN: u8 = 37;
@@ -37,7 +37,7 @@ const RESP_CHANNEL_INFO: u8 = 18;
 const RESP_CLI_REPLY: u8 = 29;
 
 /// The protocol version Forge speaks to companion firmware.
-const APP_PROTOCOL: u8 = 3;
+pub(crate) const APP_PROTOCOL: u8 = 3;
 /// Companion firmware needs this protocol version for CLI frames.
 const MIN_CLI_PROTOCOL: u8 = 14;
 
