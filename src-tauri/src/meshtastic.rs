@@ -85,7 +85,9 @@ pub struct Session {
 
 /// How long a radio gets to send its first Meshtastic frame before we decide
 /// it isn't one (a MeshCore radio, a board in update mode, or another device).
-const FIRST_FRAME_WAIT: Duration = Duration::from_secs(10);
+const FIRST_FRAME_WAIT: Duration = Duration::from_secs(13);
+/// Over Bluetooth, repeat the config request this often until the radio answers.
+const BLE_ASK_AGAIN: Duration = Duration::from_secs(3);
 
 /// The message for a port that never answered like a Meshtastic radio.
 /// How long Forge listens to a serial port, sending nothing, before it speaks.
@@ -107,7 +109,7 @@ pub fn not_meshtastic_msg(port: &str, heard_text: bool) -> String {
     };
     format!(
         "{port} doesn't look like a Meshtastic radio. {what} It may be a MeshCore radio \
-         (MeshCore programming is coming in a later test build), a board in update mode, \
+         (switch to MeshCore at the top), a board in update mode, \
          or another USB device. Forge sent it nothing else and let go of the port."
     )
 }
@@ -140,7 +142,7 @@ impl Session {
         let nonce: u32 = rand::random::<u32>() % 1_000_000 + 1_000;
         let mut want = proto::new("ToRadio");
         want.set_field_by_name("want_config_id", PValue::U32(nonce));
-        let started = Instant::now();
+        let begun = Instant::now();
         let target = self.target.clone();
         let label = target.label();
         let mut heard_text = false;
@@ -166,13 +168,28 @@ impl Session {
         }
         let link = self.link.as_mut().unwrap();
         link.send(&want.encode_to_vec())?;
+        // Time the answer from when the request went out: finding a Bluetooth
+        // radio and pairing it (typing the PIN) can take longer than the wait.
+        let started = Instant::now();
 
         let mut st = RadioState { target: Some(target), ..Default::default() };
         let mut raw = Raw::default();
         let mut nodes: BTreeMap<u32, DynamicMessage> = BTreeMap::new();
         let deadline = started + Duration::from_secs(45);
+        let ble = matches!(self.target, Target::Ble { .. });
+        let mut asked = 1u32;
         loop {
+            // Right after a Bluetooth connection (especially a fresh pairing) the
+            // radio sometimes misses the first requests; keep asking every few seconds.
+            if ble && !self.spoke_meshtastic && started.elapsed() > BLE_ASK_AGAIN * asked {
+                asked += 1;
+                log("read", "No answer yet over Bluetooth; asking again");
+                link.send(&want.encode_to_vec())?;
+            }
             if !self.spoke_meshtastic && started.elapsed() > FIRST_FRAME_WAIT {
+                if ble {
+                    bail!("{label} connected over Bluetooth but didn't send its settings. Try Read again; if it keeps happening, turn the radio off and on.");
+                }
                 bail!(not_meshtastic_msg(&label, heard_text));
             }
             if Instant::now() > deadline {
@@ -243,7 +260,7 @@ impl Session {
                 "{} settings sections, {} channel slots, owner — {:.1} s",
                 st.config.len() + st.module_config.len(),
                 st.channels.len(),
-                started.elapsed().as_secs_f32()
+                begun.elapsed().as_secs_f32()
             ),
         );
         self.state = Some(st.clone());
@@ -305,16 +322,28 @@ impl Session {
         if self.admin(my, "begin_edit_settings", PValue::Bool(true), log)? {
             acked += 1;
         }
+        // Once settings start going in, the radio may restart to apply them and
+        // drop the connection (Bluetooth especially). That's expected: stop
+        // sending and let the read-back reconnect and check what actually stuck.
+        let mut dropped = false;
         for (label, field, value) in msgs.iter() {
-            if self.admin(my, field, value.clone(), log)? {
-                acked += 1;
+            match self.admin(my, field, value.clone(), log) {
+                Ok(a) => acked += a as usize,
+                Err(e) => {
+                    log("warn", &format!("Connection dropped after {label} ({e:#}); the radio is probably restarting"));
+                    dropped = true;
+                    break;
+                }
             }
             log("write", &format!("Sent {label}"));
         }
-        if self.admin(my, "commit_edit_settings", PValue::Bool(true), log)? {
-            acked += 1;
+        if !dropped {
+            match self.admin(my, "commit_edit_settings", PValue::Bool(true), log) {
+                Ok(a) => acked += a as usize,
+                Err(e) => log("warn", &format!("Connection dropped while committing ({e:#}); the radio is probably restarting")),
+            }
+            log("write", "Committed. The radio may restart to apply the changes.");
         }
-        log("write", "Committed. The radio may restart to apply the changes.");
 
         // Read back. The radio often restarts, so reconnect until it answers.
         self.close();

@@ -112,6 +112,103 @@ pub fn scan_all(secs: u64) -> Result<Vec<(String, Vec<Uuid>, Option<i16>)>> {
 
 type Notes = Pin<Box<dyn Stream<Item = ValueNotification> + Send>>;
 
+static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Diagnostics when FORGE_BLE_DEBUG is set: elapsed seconds + message.
+fn dbg(msg: impl AsRef<str>) {
+    if std::env::var_os("FORGE_BLE_DEBUG").is_some() {
+        let t = T0.get_or_init(Instant::now).elapsed().as_secs_f32();
+        eprintln!("[ble {t:6.2}] {}", msg.as_ref());
+    }
+}
+
+/// How long to wait for someone to type the PIN.
+const PAIRING_WAIT: Duration = Duration::from_secs(120);
+/// Wait this long after the prompt appears before asking again.
+const FIRST_RETRY: Duration = Duration::from_secs(20);
+const RETRY_EVERY: Duration = Duration::from_secs(10);
+
+/// A request that needs an encrypted (paired) link.
+/// ToRadio { heartbeat: {} } (field 7, empty message).
+const HEARTBEAT: [u8; 2] = [0x3a, 0x00];
+
+enum Probe {
+    Read(Characteristic),
+    Write(Characteristic, Vec<u8>),
+    Subscribe(Characteristic),
+}
+
+fn needs_pairing(e: &str) -> bool {
+    let m = e.to_ascii_lowercase();
+    m.contains("insufficient") || m.contains("authentication") || m.contains("encryption") || m.contains("pairing")
+}
+
+/// Run `probe`; if the radio says the link must be paired first, wait for the
+/// PIN to be entered (reconnecting if the radio restarts the link) and try again.
+async fn secure(p: &Peripheral, probe: Probe) -> Result<()> {
+    let attempt = || async {
+        match &probe {
+            Probe::Read(c) => p.read(c).await.map(|_| ()),
+            Probe::Write(c, v) => p.write(c, v, WriteType::WithResponse).await,
+            Probe::Subscribe(c) => p.subscribe(c).await,
+        }
+    };
+    let what = match &probe {
+        Probe::Read(_) => "read probe",
+        Probe::Write(..) => "heartbeat probe",
+        Probe::Subscribe(_) => "subscribe",
+    };
+    let first = match attempt().await {
+        Ok(()) => {
+            dbg(format!("{what}: ok"));
+            return Ok(());
+        }
+        Err(e) => e.to_string(),
+    };
+    dbg(format!("{what}: {first}"));
+    if !needs_pairing(&first) {
+        bail!("Bluetooth request failed: {first}");
+    }
+    eprintln!("[bluetooth] The radio needs pairing. Enter its PIN in your computer's prompt (123456 unless it was changed, or the number on the radio's screen).");
+    let start = Instant::now();
+    let mut next_try = start + FIRST_RETRY;
+    let mut last = first;
+    while start.elapsed() < PAIRING_WAIT {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if !p.is_connected().await.unwrap_or(false) {
+            // Some radios drop the link once bonding finishes; the next connection is encrypted.
+            eprintln!("[bluetooth] The radio restarted the connection; reconnecting.");
+            if p.connect().await.is_ok() && p.discover_services().await.is_ok() {
+                next_try = Instant::now();
+            } else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        }
+        if Instant::now() < next_try {
+            continue;
+        }
+        match attempt().await {
+            Ok(()) => {
+                eprintln!("[bluetooth] Paired after {:.0} s.", start.elapsed().as_secs_f32());
+                return Ok(());
+            }
+            Err(e) => {
+                last = e.to_string();
+                if !needs_pairing(&last) && !last.to_ascii_lowercase().contains("no longer available") {
+                    bail!("Bluetooth request failed: {last}");
+                }
+            }
+        }
+        next_try = Instant::now() + RETRY_EVERY;
+    }
+    bail!(
+        "Bluetooth pairing didn't finish within {} s ({last}). Enter the radio's PIN when your computer asks \
+         (123456 unless you changed it, or the number on the radio's screen), then try again.",
+        PAIRING_WAIT.as_secs()
+    )
+}
+
 pub struct BleWire {
     rt: tokio::runtime::Runtime,
     p: Peripheral,
@@ -142,7 +239,9 @@ impl BleWire {
                 tokio::time::sleep(Duration::from_millis(300)).await;
             };
             let _ = a.stop_scan().await;
+            dbg("connecting");
             p.connect().await.map_err(|e| anyhow!(connect_help(&e.to_string())))?;
+            dbg("connected");
             p.discover_services().await?;
             let chars = p.characteristics();
             let find = |u: Uuid| chars.iter().find(|c| c.uuid == u).cloned();
@@ -154,11 +253,23 @@ impl BleWire {
                 let _ = p.disconnect().await;
                 bail!("That Bluetooth device isn't a Meshtastic or MeshCore radio.");
             };
+            // Make sure the link is paired before doing anything else. The first
+            // protected request makes the computer show its PIN prompt; after that
+            // Forge waits quietly, because repeating requests while the prompt is
+            // open can make the radio abort pairing and drop the link.
+            if meshtastic {
+                // ToRadio is the protected characteristic (FromRadio can be readable
+                // unpaired). A heartbeat only keeps the connection alive, so it is
+                // a harmless way to make the computer pair before the real requests.
+                secure(&p, Probe::Write(to.clone(), HEARTBEAT.to_vec())).await?;
+                // Reads can be refused separately until encryption is up; check them too.
+                // FromRadio is empty until Forge asks for the config, so this has no side effects.
+                secure(&p, Probe::Read(from.clone())).await?;
+            }
             let notes = p.notifications().await?;
             if let Some(n) = notify {
                 if n.properties.contains(CharPropFlags::NOTIFY) || n.properties.contains(CharPropFlags::INDICATE) {
-                    // Subscribing is what makes the OS ask for the pairing PIN on most radios.
-                    p.subscribe(&n).await.map_err(|e| anyhow!("Bluetooth pairing didn't finish ({e}). Enter the radio's PIN when your computer asks, then try again."))?;
+                    secure(&p, Probe::Subscribe(n)).await?;
                 }
             }
             Ok::<_, anyhow::Error>((p, meshtastic, to, from, notes))
@@ -202,6 +313,7 @@ impl BleWire {
                 return Ok(());
             }
             let payload: Vec<u8> = self.pending[hdr..hdr + len].to_vec();
+            dbg(format!("write {} bytes", payload.len()));
             self.pending.drain(..hdr + len);
             let (p, c) = (&self.p, &self.to);
             // The first write to a PIN-protected radio is refused until pairing
@@ -210,8 +322,12 @@ impl BleWire {
                 let until = Instant::now() + Duration::from_secs(45);
                 loop {
                     match p.write(c, &payload, WriteType::WithResponse).await {
-                        Ok(()) => return Ok(()),
+                        Ok(()) => {
+                            dbg("write ok");
+                            return Ok(());
+                        }
                         Err(e) => {
+                            dbg(format!("write refused: {e}"));
                             let m = e.to_string().to_ascii_lowercase();
                             let pairing = m.contains("insufficient") || m.contains("authentication") || m.contains("encryption");
                             if !pairing || Instant::now() > until {
@@ -221,7 +337,8 @@ impl BleWire {
                                     anyhow!("Bluetooth write failed: {e}")
                                 });
                             }
-                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            // Don't hammer the radio while the PIN prompt is open.
+                            tokio::time::sleep(RETRY_EVERY).await;
                         }
                     }
                 }
@@ -245,7 +362,18 @@ impl BleWire {
             // FromRadio is read until it comes back empty.
             for _ in 0..64 {
                 let (p, c) = (&self.p, &self.from);
-                let pkt = self.rt.block_on(p.read(c)).map_err(|e| anyhow!("Bluetooth read failed: {e}"))?;
+                dbg("read FromRadio");
+                let pkt = match self.rt.block_on(p.read(c)) {
+                    Ok(pkt) => pkt,
+                    Err(e) if needs_pairing(&e.to_string()) => {
+                        // Encryption is still being set up; try again on the next poll.
+                        dbg(format!("read refused: {e}"));
+                        std::thread::sleep(Duration::from_millis(500));
+                        break;
+                    }
+                    Err(e) => return Err(anyhow!("Bluetooth read failed: {e}")),
+                };
+                dbg(format!("read {} bytes", pkt.len()));
                 if pkt.is_empty() {
                     break;
                 }
@@ -328,5 +456,21 @@ mod tests {
     fn explains_a_stale_pairing() {
         assert!(super::connect_help("Runtime Error: Peer removed pairing information").contains("forget"));
         assert!(super::connect_help("timeout").contains("phone"));
+    }
+
+    #[test]
+    fn heartbeat_is_an_empty_toradio_heartbeat() {
+        use prost::Message;
+        let mut m = crate::proto::new("ToRadio");
+        m.set_field_by_name("heartbeat", prost_reflect::Value::Message(crate::proto::new("Heartbeat")));
+        assert_eq!(m.encode_to_vec(), super::HEARTBEAT.to_vec());
+    }
+
+    #[test]
+    fn recognises_pairing_refusals() {
+        assert!(super::needs_pairing("Runtime Error: Encryption is insufficient."));
+        assert!(super::needs_pairing("Authentication is insufficient"));
+        assert!(!super::needs_pairing("Peripheral no longer available"));
+        assert!(!super::needs_pairing("timeout"));
     }
 }
