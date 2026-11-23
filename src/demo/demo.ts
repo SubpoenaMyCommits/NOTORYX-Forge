@@ -126,6 +126,7 @@ export const firmwarePacks = async (): Promise<Pack[]> => [
         { system: "meshcore", channel: "release", version: "1.18.0", license: "MIT", source_url: "", targets: [
           { board: "RAK_4631", role: "companion", variant: "companion_radio_ble", files: [{ file: "z.uf2", part: "uf2", size: 640_000, sha256: "" }] },
           { board: "heltec_v3", role: "repeater", variant: "repeater", files: [{ file: "z.bin", part: "merged", size: 1_100_000, sha256: "" }] },
+          { board: "RAK_4631", role: "repeater", variant: "repeater", files: [{ file: "r.uf2", part: "uf2", size: 610_000, sha256: "" }] },
         ] },
       ],
     },

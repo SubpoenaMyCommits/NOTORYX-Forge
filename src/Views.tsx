@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, inApp, pickFile } from "./api";
 import type { BleRadio, FirmwareTarget, Pack, PortInfo, SnapshotEntry, Target, Uf2Drive } from "./types";
 import { EspFlashSheet } from "./Flash";
+import { meshcorePowerNote } from "./fwNotes";
 
 /** Boards Forge doesn't flash over serial yet. */
 const NO_ESP_FLASH = ["rak11200"];
@@ -158,12 +159,12 @@ export function FirmwareView() {
     setMsg("Importing and checking every file…");
     api.importFirmware(f).then(() => { setMsg("Firmware pack imported."); load(); }).catch((e) => setMsg(String(e)));
   };
-  const flash = async (file: string, sha: string) => {
+  const flash = async (file: string, sha: string, note?: string | null) => {
     const d = (await api.uf2Drives())[0];
     setDrives(d ? [d] : []);
     if (!d) { setMsg("No board in update mode. Double-tap the board's reset button so it shows up as a USB drive, then try again."); return; }
     setMsg(`Copying to ${d.name}…`);
-    api.flashUf2(pack!.root, file, sha, d.path).then(() => setMsg(`Done. ${d.name} restarts into the new firmware by itself.`)).catch((e) => setMsg(String(e)));
+    api.flashUf2(pack!.root, file, sha, d.path).then(() => setMsg(`Done. ${d.name} restarts into the new firmware by itself.${note ? ` ${note}` : ""}`)).catch((e) => setMsg(String(e)));
   };
   return (
     <div className="page">
@@ -189,20 +190,29 @@ export function FirmwareView() {
         <span className="pill">{drives.length ? `Board in update mode: ${drives[0].name}` : "No board in update mode"}</span>
       </div>
       {msg && <div className="banner" style={{ marginBottom: 10 }}>{msg}</div>}
+      {system?.system === "meshcore" && system.targets.some((t) => meshcorePowerNote(system.version, t)) && (
+        <div className="banner" style={{ marginBottom: 10 }}>
+          Solar and battery repeaters: MeshCore {system.version} ships with the nRF52 low-battery protection switched off on some boards (RAK4631, RAK3401, Heltec T114 and others, marked below).
+          If one of these runs flat, it may not start again when the battery recharges until someone resets it by hand.
+          For an unattended site, keep it on MeshCore 1.17.1 for now. Nodes on mains or USB power are fine.
+        </div>
+      )}
       {system && (
         <table className="fw">
           <thead><tr><th>Board</th><th>{sys === "meshcore" ? "Role" : "Chip"}</th><th>Files</th><th>Flash</th></tr></thead>
           <tbody>
             {rows.slice(0, 300).map((t) => {
               const uf2 = t.files.find((f) => f.part === "uf2");
+              const note = sys === "meshcore" ? meshcorePowerNote(system.version, t) : null;
               return (
                 <tr key={`${t.board}-${t.variant ?? ""}`}>
                   <td>{t.name ?? t.board}</td>
-                  <td>{sys === "meshcore" ? (t.variant ?? t.role ?? "").replace(/_/g, " ") : t.platform}</td>
+                  <td>{sys === "meshcore" ? (t.variant ?? t.role ?? "").replace(/_/g, " ") : t.platform}
+                    {note && <> <span className="pill heat" title={note}>Low-battery restart off</span></>}</td>
                   <td className="mono">{t.files.map((f) => `${f.part ?? "file"} ${MB(f.size)}`).join(" · ")}</td>
                   <td>{uf2 ? <button className="btn small" disabled={!inApp || drives.length === 0}
                     title={drives.length ? `Copy to ${drives[0].name}` : "Put the board in update mode first (double-tap reset). Forge checks every few seconds."}
-                    onClick={() => flash(uf2.file, uf2.sha256)}>Copy to board</button>
+                    onClick={() => flash(uf2.file, uf2.sha256, note)}>Copy to board</button>
                     : isEsp(t) && NO_ESP_FLASH.includes(t.board.toLowerCase()) ? <span className="pill">Not supported in Forge</span>
                     : isEsp(t) ? <button className="btn small" disabled={!pack} onClick={() => setEsp(t)}>Install over USB…</button>
                     : <span className="pill">Use the board maker's tool</span>}</td>
