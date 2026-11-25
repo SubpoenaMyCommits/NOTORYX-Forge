@@ -7,6 +7,10 @@ import type {
 } from "./types";
 import * as demo from "./demo/demo";
 import type { McPlan, McState, McWriteResult } from "./mc";
+import type { Latest } from "./updates";
+
+export interface UpdateStarted { method: "esp" | "uf2" | "needs_reset"; port: string }
+export interface PackDownload { done: number; total: number; stage: "downloading" | "checking" | "done" }
 
 export const inApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -40,6 +44,10 @@ export const api = {
   mcWrite: (id: string, plan: McPlan): Promise<McWriteResult> => (inApp ? invoke("mc_write", { id, plan }) : demo.mcWrite(id, plan)),
   mcDisconnect: (id: string): Promise<void> => (inApp ? invoke("mc_disconnect", { id }) : demo.mcDisconnect(id)),
   kitSave: (path: string, text: string): Promise<void> => (inApp ? invoke("kit_save", { path, text }) : Promise.reject("Saving kits works in the app")),
+  firmwareLatest: (): Promise<Latest> => (inApp ? invoke("firmware_latest") : demo.firmwareLatest()),
+  firmwareDownload: (latest: Latest): Promise<string> => (inApp ? invoke("firmware_download", { latest }) : demo.firmwareDownload(latest)),
+  firmwareUpdate: (id: string, system: string, packRoot: string, board: string, variant: string | null): Promise<UpdateStarted> =>
+    inApp ? invoke("firmware_update", { id, system, packRoot, board, variant }) : demo.firmwareUpdate(id, system, board),
   kitLoad: (path: string): Promise<string> => (inApp ? invoke("kit_load", { path }) : Promise.reject("Opening kits works in the app")),
 };
 
@@ -75,6 +83,15 @@ export function onFlash(fn: (p: EspProgress) => void): () => void {
     return () => un?.();
   }
   return demo.onFlash(fn);
+}
+
+export function onPackDownload(fn: (p: PackDownload) => void): () => void {
+  if (inApp) {
+    let un: (() => void) | undefined;
+    listen<PackDownload>("forge-pack-download", (e) => fn(e.payload)).then((u) => (un = u));
+    return () => un?.();
+  }
+  return demo.onPackDownload(fn);
 }
 
 export async function pickFile(): Promise<string | null> {

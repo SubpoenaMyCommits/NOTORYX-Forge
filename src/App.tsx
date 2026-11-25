@@ -10,6 +10,9 @@ import { TeamView } from "./Team";
 import { newKit, type Kit } from "./kit";
 import { McBar, McProgram, McReview, McTeam, useMeshCore } from "./MeshCore";
 import type { Change, LogLine, Obj, Plan, RadioState, Schema, Target, WriteResult } from "./types";
+import type { McState } from "./mc";
+import { FirmwareStatus, NewFirmwareBanner, UpdateSheet, UpdatesCard, keepPrint, useFirmware, type UpdateItem } from "./Update";
+import { isMatch, matchMeshCore, matchMeshtastic, remembered, type NoMatch, type UpdateMatch } from "./updates";
 
 type Tab = "radios" | "program" | "team" | "snapshots" | "firmware";
 interface Radio { id: string; read: RadioState; draft: Plan }
@@ -34,6 +37,9 @@ export default function App() {
   const pickSystem = (s: "meshtastic" | "meshcore") => { setSystem(s); try { localStorage.setItem("forge.system", s); } catch { /* private window */ } };
   const isMc = system === "meshcore";
   const [review, setReview] = useState<{ changes: Change[]; result?: WriteResult; error?: string; writing?: boolean } | null>(null);
+  const fw = useFirmware();
+  const [updating, setUpdating] = useState<UpdateItem[] | null>(null);
+  const [picked, setPicked] = useState(0);
 
   useEffect(() => { api.schema().then(setSchema).catch((e) => setError(String(e))); }, []);
   useEffect(() => onLog((l) => setLog((x) => [...x.slice(-400), l])), []);
@@ -115,6 +121,59 @@ export default function App() {
     } catch (e) { setReview({ ...review, writing: false, error: String(e) }); }
   };
 
+  // Firmware update status for every open radio. Updates need a USB cable.
+  const usb = (t?: Target | null) => t?.kind === "serial";
+  const cable = { reason: "Connected without a cable. Connect it by USB to update its firmware." };
+  const fwMatch = useMemo(() => {
+    const m: Record<string, UpdateMatch | NoMatch> = {};
+    for (const r of radios) m[r.id] = usb(r.read.target) ? matchMeshtastic(r.read, fw.pack, remembered("meshtastic", r.read.node_id)) : cable;
+    for (const r of mc.radios) m[r.id] = usb(r.read.target) ? matchMeshCore(r.read, fw.pack, remembered("meshcore", r.read.node_id)) : cable;
+    return m;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [radios, mc.radios, fw.pack, picked]);
+  const updateItems: UpdateItem[] = [
+    ...radios.flatMap((r) => { const m = fwMatch[r.id]; return m && isMatch(m) ? [{ id: r.id, system: "meshtastic" as const, name: String(r.read.owner.long_name || r.read.node_id), match: m, before: keepPrint("meshtastic", r.read) }] : []; }),
+    ...mc.radios.flatMap((r) => { const m = fwMatch[r.id]; return m && isMatch(m) ? [{ id: r.id, system: "meshcore" as const, name: r.read.settings.name || r.read.node_id, match: m, before: keepPrint("meshcore", r.read) }] : []; }),
+  ];
+  const notUpdatable = [
+    ...radios.flatMap((r) => { const m = fwMatch[r.id]; return m && !isMatch(m) ? [{ name: String(r.read.owner.long_name || r.read.node_id), why: m.reason }] : []; }),
+    ...mc.radios.flatMap((r) => { const m = fwMatch[r.id]; return m && !isMatch(m) ? [{ name: r.read.settings.name || r.read.node_id, why: m.reason }] : []; }),
+  ];
+  const due = updateItems.filter((i) => i.match.status === "update");
+  const updateOne = (id: string) => { const it = updateItems.find((i) => i.id === id); if (it) setUpdating([it]); };
+  const closedForUpdate = (it: UpdateItem) => {
+    if (it.system === "meshcore") mc.drop(it.id);
+    else { setRadios((rs) => rs.filter((r) => r.id !== it.id)); setCur((c) => (c === it.id ? "" : c)); }
+  };
+  const reopenedAfterUpdate = (it: UpdateItem, st: RadioState | McState) => {
+    if (it.system === "meshcore") mc.adopt(it.id, st as McState);
+    else { const s2 = st as RadioState; setRadios((rs) => [...rs.filter((r) => r.id !== it.id), { id: it.id, read: s2, draft: draftOf(s2) }]); setCur((c) => c || it.id); }
+  };
+  /** Open every likely radio on USB, as Meshtastic or else MeshCore. */
+  const openEverything = async () => {
+    setOpening(true); setError("");
+    const problems: string[] = [];
+    try {
+      const open = new Set([...radios.map((r) => r.id), ...mc.radios.map((r) => r.id)]);
+      for (const p of (await api.listPorts()).filter((x) => x.likely_radio && !open.has(x.port))) {
+        try {
+          const { id, state } = await api.connect({ kind: "serial", port: p.port });
+          rememberPortName(p.port, String(state.owner.long_name ?? state.node_id));
+          setRadios((rs) => [...rs.filter((r) => r.id !== id), { id, read: state, draft: draftOf(state) }]);
+        } catch {
+          try {
+            const { id, state } = await api.mcConnect({ kind: "serial", port: p.port });
+            rememberPortName(p.port, state.settings.name || state.node_id);
+            mc.adopt(id, state);
+          } catch (e) { problems.push(`${p.port}: ${String(e)}`); }
+        }
+      }
+    } finally {
+      setOpening(false);
+      if (problems.length) setError(problems.join("\n"));
+    }
+  };
+
   const extra = useMemo(() => radio ? sectionGroups(Object.keys(radio.read.config), Object.keys(radio.read.module_config)) : { config: [], modules: [] }, [radio]);
   const allGroups: Group[] = [...START, ...extra.config, ...extra.modules];
   const g = allGroups.find((x) => x.id === group) ?? START[0];
@@ -139,7 +198,7 @@ export default function App() {
         <span className="sp" />
         <LookPicker />
         {!inApp && <span className="demo">Demo radio · example data</span>}
-        <span className="off">● Offline · stays on this computer</span>
+        <span className="off" title={fw.enabled ? "Settings and keys never leave this computer. Forge looks online for new firmware when it starts; switch that off on the Firmware tab." : "Nothing goes online."}>{fw.enabled ? "● Stays on this computer" : "● Offline · stays on this computer"}</span>
       </header>
 
       <div className="bar">
@@ -169,11 +228,12 @@ export default function App() {
         </>}
       </div>
 
+      <NewFirmwareBanner fw={fw} updatable={due.length} onUpdateAll={() => setUpdating(due)} />
       {tab === "radios" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><ConnectView system={system} onConnect={connect} busy={isMc ? mc.busy : busy} error={isMc ? mc.error : error}
           open={Object.fromEntries([...radios.map((r) => [r.id, String(r.read.owner.long_name ?? r.read.node_id)]), ...mc.radios.map((r) => [r.id, `${r.read.settings.name || r.read.node_id} (MeshCore)`])])}
           onShow={(id) => { const m = mc.radios.some((r) => r.id === id); pickSystem(m ? "meshcore" : "meshtastic"); if (m) mc.setCur(id); else setCur(id); setTab("program"); }} /></div>}
       {tab === "team" && isMc && <div className="main" style={{ gridTemplateColumns: "1fr" }}><McTeam mc={mc} skipPorts={radios.map((r) => r.id)} /></div>}
-      {tab === "program" && isMc && mc.radio && <McProgram mc={mc} />}
+      {tab === "program" && isMc && mc.radio && <McProgram mc={mc} firmware={fwMatch[mc.radio.id] && <FirmwareStatus system="meshcore" nodeId={mc.radio.read.node_id} match={fwMatch[mc.radio.id]} onUpdate={() => updateOne(mc.radio!.id)} onPicked={() => setPicked((n) => n + 1)} />} />}
       {tab === "program" && isMc && !mc.radio && <div className="main" style={{ gridTemplateColumns: "1fr" }}><div className="page"><p className="sub">No MeshCore radio is open. Open one on the Radios tab.</p></div></div>}
       {tab === "team" && !isMc && schema && <div className="main" style={{ gridTemplateColumns: "1fr" }}>
         <TeamView schema={schema} members={radios} nums={kitNums} setNums={setKitNums} kit={kit} setKit={setKit}
@@ -181,7 +241,11 @@ export default function App() {
         {error && <div className="page" style={{ paddingTop: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div></div>}
       </div>}
       {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView /></div>}
-      {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><FirmwareView /></div>}
+      {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr", alignContent: "start" }}>
+        <UpdatesCard fw={fw} items={updateItems} others={notUpdatable} onOpenAll={openEverything} opening={opening} onUpdate={setUpdating} />
+        {error && <div className="page" style={{ paddingTop: 8, paddingBottom: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div></div>}
+        <FirmwareView key={fw.pack?.manifest.id} />
+      </div>}
       {tab === "program" && !isMc && radio && schema && (
         <div className="main">
           <aside className="bench">
@@ -196,6 +260,7 @@ export default function App() {
                 <span>Preset</span><span>{String(lora.modem_preset ?? "—").replace(/_/g, " ")}</span>
                 <span>Channels</span><span>{radio.read.channels.filter((c) => c.role !== "DISABLED").length} of {radio.read.channels.length}</span>
               </div>
+              {fwMatch[radio.id] && <FirmwareStatus system="meshtastic" nodeId={radio.read.node_id} match={fwMatch[radio.id]} onUpdate={() => updateOne(radio.id)} onPicked={() => setPicked((n) => n + 1)} />}
               <div className="row"><button className="btn small" onClick={() => close(radio.id)}>Close radio</button></div>
             </div>
             <input type="text" id="find" placeholder="Search every setting" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -233,6 +298,7 @@ export default function App() {
       </div>
 
       {mcReview && isMc && mc.radio && <McReview mc={mc} onClose={() => setMcReview(false)} />}
+      {updating && fw.pack && <UpdateSheet pack={fw.pack} items={updating} onClosed={closedForUpdate} onReopened={reopenedAfterUpdate} onClose={() => setUpdating(null)} />}
       {review && radio && (
         <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="rv-h" onKeyDown={(e) => e.key === "Escape" && !review.writing && setReview(null)}>
           <div className="modal">

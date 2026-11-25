@@ -6,6 +6,10 @@ import schemaJson from "./schema.json";
 const SCHEMA = schemaJson as unknown as Schema;
 const listeners = new Set<(l: LogLine) => void>();
 const radios = new Map<string, RadioState>();
+/** Radios that are restarting after a demo update, kept so they come back with the same settings. */
+const restarting = new Map<string, RadioState>();
+let demoMt = "2.7.26.54e0d8d";
+let demoMc = "1.18.0";
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const now = () => new Date().toTimeString().slice(0, 8);
 const log = (radio: string, level: string, msg: string) => listeners.forEach((f) => f({ radio, level, msg, at: now() }));
@@ -47,8 +51,8 @@ function sample(label: string, n: number): RadioState {
     node_id: `!${(0xa1b2c3d4 + n).toString(16)}`,
     target: { kind: "serial", port: label },
     read_at: new Date().toISOString(),
-    my_info: { my_node_num: 0xa1b2c3d4 + n, reboot_count: 12, min_app_version: 30200 },
-    metadata: { firmware_version: "2.7.26.54e0d8d", hw_model: "RAK4631", hasBluetooth: true, role: "CLIENT" },
+    my_info: { my_node_num: 0xa1b2c3d4 + n, reboot_count: 12, min_app_version: 30200, pio_env: "rak4631" },
+    metadata: { firmware_version: "2.7.24.1a2b3c4", hw_model: "RAK4631", hasBluetooth: true, role: "CLIENT" },
     owner: { id: `!a1b2c3d${4 + n}`, long_name: n ? `Radio ${n + 1}` : "Base Camp 1", short_name: n ? `R${n + 1}` : "BC1", hw_model: "RAK4631", is_licensed: false, role: "CLIENT", public_key: btoa("example-public-key-not-real!!!!!") },
     config,
     module_config,
@@ -70,7 +74,8 @@ export async function connect(t: Target) {
   const id = t.kind === "serial" ? t.port : t.kind === "ble" ? t.name : `${t.host}:${t.port ?? 4403}`;
   log(id, "link", `Opening ${id} (demo radio, example data)`);
   await wait(500);
-  const st = sample(id, radios.size);
+  const st = restarting.get(id) ?? sample(id, radios.size);
+  restarting.delete(id);
   radios.set(id, st);
   log(id, "read", "33 settings sections, 8 channel slots, owner — 0.6 s");
   return { id, state: clone(st) };
@@ -110,20 +115,21 @@ export const firmwarePacks = async (): Promise<Pack[]> => [
     root: "demo",
     source: "built-in",
     manifest: {
-      id: "meshtastic-2.7.26.54e0d8d-meshcore-1.18.0",
-      created: "2026-11-20T17:00:00+00:00",
+      id: `meshtastic-${demoMt}-meshcore-${demoMc}`,
+      created: demoMt === "2.7.26.54e0d8d" ? "2026-11-20T17:00:00+00:00" : "2026-11-23T07:20:00+00:00",
       systems: [
-        { system: "meshtastic", channel: "beta", version: "2.7.26.54e0d8d", license: "GPL-3.0", source_url: "", targets: [
-          { board: "rak4631", name: "rak4631", platform: "nrf52840", files: [{ file: "x.uf2", part: "uf2", size: 812_000, sha256: "" }] },
-          { board: "heltec-v3", name: "Heltec V3", platform: "esp32s3", files: [
+        { system: "meshtastic", channel: "beta", version: demoMt, license: "GPL-3.0", source_url: "", targets: [
+          { board: "rak4631", name: "RAK4631", platform: "nrf52840", hw_model_slug: "RAK4631", requires_dfu: true, files: [{ file: "x.uf2", part: "uf2", size: 812_000, sha256: "" }] },
+          { board: "heltec-v3", name: "Heltec V3", platform: "esp32s3", hw_model_slug: "HELTEC_V3", files: [
             { file: "x.bin", part: "app0", size: 2_110_000, sha256: "" },
             { file: "x.factory.bin", part: "factory", size: 2_180_000, sha256: "" },
             { file: "lfs.bin", part: "spiffs", size: 1_572_864, sha256: "" },
           ] },
           { board: "rak11200", name: "RAK11200", platform: "esp32", files: [{ file: "r.factory.bin", part: "factory", size: 2_000_000, sha256: "" }] },
-          { board: "tracker-t1000-e", name: "tracker-t1000-e", platform: "nrf52840", files: [{ file: "y.uf2", part: "uf2", size: 790_000, sha256: "" }] },
+          { board: "tracker-t1000-e", name: "Seeed SenseCAP T1000-E", platform: "nrf52840", hw_model_slug: "TRACKER_T1000_E", requires_dfu: true, files: [{ file: "y.uf2", part: "uf2", size: 790_000, sha256: "" }] },
         ] },
-        { system: "meshcore", channel: "release", version: "1.18.0", license: "MIT", source_url: "", targets: [
+        { system: "meshcore", channel: "release", version: demoMc, license: "MIT", source_url: "", targets: [
+          { board: "Heltec_v3", role: "companion", variant: "companion_radio_usb", files: [{ file: "h.bin", part: "app", size: 1_400_000, sha256: "" }, { file: "hm.bin", part: "merged", size: 1_700_000, sha256: "" }] },
           { board: "RAK_4631", role: "companion", variant: "companion_radio_ble", files: [{ file: "z.uf2", part: "uf2", size: 640_000, sha256: "" }] },
           { board: "heltec_v3", role: "repeater", variant: "repeater", files: [{ file: "z.bin", part: "merged", size: 1_100_000, sha256: "" }] },
           { board: "RAK_4631", role: "repeater", variant: "repeater", files: [{ file: "r.uf2", part: "uf2", size: 610_000, sha256: "" }] },
@@ -169,11 +175,13 @@ export async function espFlash(mode: EspMode): Promise<EspResult> {
 
 // A demo MeshCore companion radio.
 import type { McPlan, McState, McWriteResult } from "../mc";
+import type { Latest } from "../updates";
+import type { PackDownload, UpdateStarted } from "../api";
 const mcRadios = new Map<string, McState>();
 const mcSample = (n: number): McState => ({
   kind: n === 1 ? "repeater" : "companion", read_at: new Date().toISOString(), node_id: n === 1 ? "c0ffee01" : "d00dfeed",
-  public_key: n === 1 ? "c0ffee01" + "0".repeat(56) : "d00dfeed" + "0".repeat(56), firmware: "v1.18.0-81dbae5", build_date: "15-Oct-2026",
-  board: "Heltec V3 (demo)", protocol: 14, max_channels: 8, lat: 0, lon: 0, ble_pin: 0, max_tx: 22,
+  public_key: n === 1 ? "c0ffee01" + "0".repeat(56) : "d00dfeed" + "0".repeat(56), firmware: "v1.17.0-1a2b3c4", build_date: "15-Sep-2026",
+  board: "Heltec V3", protocol: 14, max_channels: 8, lat: 0, lon: 0, ble_pin: 0, max_tx: 22,
   settings: n === 1
     ? { name: "Ridge Rptr", radio: "910.5250244,62.5,7,5", tx: "22", af: "1.0", rxdelay: "0.0", txdelay: "0.5", "direct.txdelay": "0.2", "multi.acks": "0", "path.hash.mode": "0",
         repeat: "on", "advert.interval": "120", "flood.advert.interval": "12", "flood.max": "64", "owner.info": "", "loop.detect": "off", "allow.read.only": "off", "guest.password": "", role: "repeater", lat: "0.0", lon: "0.0" }
@@ -184,7 +192,9 @@ export async function mcConnect(t: Target) {
   const id = t.kind === "serial" ? t.port : t.kind === "ble" ? t.name : `${t.host}:${t.port ?? 5000}`;
   log(id, "link", `Opening ${id} (MeshCore)`);
   await wait(700);
-  const st = mcSample(id.includes("usbserial") ? 1 : 0);
+  const st = mcRestarting.get(id) ?? mcSample(id.includes("usbserial") ? 1 : 0);
+  mcRestarting.delete(id);
+  st.target = t;
   mcRadios.set(id, st);
   log(id, "read", `MeshCore ${st.kind}: ${Object.keys(st.settings).length} settings, ${st.channels.length} channels — 0.7 s`);
   return { id, state: clone(st) };
@@ -202,6 +212,46 @@ export async function mcWrite(id: string, plan: McPlan): Promise<McWriteResult> 
   return { written: n, verified: true, mismatches: [], after: clone(st), restarted: "radio" in plan.settings };
 }
 export const mcDisconnect = async (id: string) => void mcRadios.delete(id);
+const mcRestarting = new Map<string, McState>();
+
+// New firmware, simulated: nothing is downloaded and no board is touched.
+export const firmwareLatest = async (): Promise<Latest> => {
+  await wait(400);
+  return {
+    format: 1, pack_id: "meshtastic-2.7.28.d3m0000-meshcore-1.18.0", created: "2026-11-23T07:20:00+00:00",
+    systems: [{ system: "meshtastic", version: "2.7.28.d3m0000", channel: "beta" }, { system: "meshcore", version: "1.18.0", channel: "release" }],
+    url: "https://github.com/TheLogsAreScreaming/NOTORYX-Forge-Releases/releases/download/firmware-demo/NOTORYX-Forge-firmware-pack.zip",
+    size: 592_208_792, sha256: "0".repeat(64),
+  };
+};
+const packListeners = new Set<(p: PackDownload) => void>();
+export function onPackDownload(fn: (p: PackDownload) => void) {
+  packListeners.add(fn);
+  return () => void packListeners.delete(fn);
+}
+export async function firmwareDownload(l: Latest): Promise<string> {
+  for (let i = 0; i <= 20; i++) { packListeners.forEach((f) => f({ done: (l.size * i) / 20, total: l.size, stage: "downloading" })); await wait(120); }
+  packListeners.forEach((f) => f({ done: l.size, total: l.size, stage: "checking" }));
+  await wait(600);
+  demoMt = l.systems.find((s) => s.system === "meshtastic")?.version ?? demoMt;
+  demoMc = l.systems.find((s) => s.system === "meshcore")?.version ?? demoMc;
+  packListeners.forEach((f) => f({ done: l.size, total: l.size, stage: "done" }));
+  return "demo";
+}
+export async function firmwareUpdate(id: string, system: string, board: string): Promise<UpdateStarted> {
+  const uf2 = !/heltec/i.test(board);
+  log(id, "firmware", uf2 ? "Asking the radio to restart into update mode (demo)" : "Updating over USB (demo)");
+  if (uf2) { await wait(1200); log(id, "firmware", "Copying the update to the board's drive (demo)"); await wait(900); }
+  else await espFlash("update");
+  if (system === "meshtastic") {
+    const st = radios.get(id);
+    if (st) { st.metadata = { ...st.metadata, firmware_version: demoMt }; restarting.set(id, st); radios.delete(id); }
+  } else {
+    const st = mcRadios.get(id);
+    if (st) { st.firmware = `v${demoMc}-d3m0000`; mcRestarting.set(id, st); mcRadios.delete(id); }
+  }
+  return { method: uf2 ? "uf2" : "esp", port: id };
+}
 
 export async function bleScan() {
   await wait(1200);

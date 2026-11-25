@@ -1,11 +1,12 @@
 // MeshCore: settings, drafts, plans and team kits. Pure logic, tested in mc.test.ts.
 import { bytes, randomKey } from "./model";
-import type { Change } from "./types";
+import type { Change, Target } from "./types";
 
 export interface McChannel { index: number; name: string; secret: string }
 
 export interface McState {
   kind: string; // "companion", "repeater", "room_server", "sensor"
+  target?: Target | null;
   read_at: string;
   node_id: string;
   public_key: string;

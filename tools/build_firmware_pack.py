@@ -127,6 +127,9 @@ def meshtastic(out: Path, cache: Path) -> dict:
                 "partitions": meta.get("part", []),
                 "files": files,
                 "meta": rel_to(mt, out),
+                # Lets Forge match a radio (which reports its hardware model) to its firmware.
+                "hw_model_slug": meta.get("hwModelSlug"),
+                "requires_dfu": bool(meta.get("requiresDfu")),
             })
     # Shared files (for example bleota*.bin) that boards reference by name.
     shared = []

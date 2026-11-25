@@ -31,7 +31,8 @@ pub fn packs(dirs: &[(PathBuf, &str)]) -> Vec<Pack> {
         for c in candidates {
             let m = c.join("manifest.json");
             if let Ok(text) = fs::read_to_string(&m) {
-                if let Ok(manifest) = serde_json::from_str::<Value>(&text) {
+                if let Ok(mut manifest) = serde_json::from_str::<Value>(&text) {
+                    describe_boards(&c, &mut manifest);
                     out.push(Pack { root: c, source: source.to_string(), manifest });
                 }
             }
@@ -39,6 +40,30 @@ pub fn packs(dirs: &[(PathBuf, &str)]) -> Vec<Pack> {
     }
     out.sort_by(|a, b| b.manifest["created"].as_str().cmp(&a.manifest["created"].as_str()));
     out
+}
+
+/// Copy each Meshtastic board's hardware model and update-mode need from its
+/// .mt.json into the target, so the app can match a radio to its firmware.
+/// Packs built after this was added already carry them.
+fn describe_boards(root: &Path, manifest: &mut Value) {
+    for s in manifest["systems"].as_array_mut().into_iter().flatten() {
+        if s["system"] != "meshtastic" {
+            continue;
+        }
+        for t in s["targets"].as_array_mut().into_iter().flatten() {
+            if t.get("hw_model_slug").is_some() {
+                continue;
+            }
+            let Some(meta) = t["meta"].as_str().and_then(|m| file_in(root, m).ok()) else { continue };
+            let Ok(m) = fs::read_to_string(meta).map(|x| serde_json::from_str::<Value>(&x).unwrap_or(Value::Null)) else { continue };
+            if let Some(slug) = m["hwModelSlug"].as_str() {
+                t["hw_model_slug"] = Value::from(slug);
+            }
+            if let Some(d) = m["requiresDfu"].as_bool() {
+                t["requires_dfu"] = Value::from(d);
+            }
+        }
+    }
 }
 
 /// Resolve a pack-relative file path, refusing anything that leaves the pack.
@@ -208,6 +233,18 @@ mod tests {
         let good = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
         assert!(verify_file(&d, "a.bin", good).is_ok());
         assert!(verify_file(&d, "a.bin", &"0".repeat(64)).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn copies_board_models_from_meta_files() {
+        let d = std::env::temp_dir().join(format!("forge-meta-{}", std::process::id()));
+        fs::create_dir_all(d.join("mt")).unwrap();
+        fs::write(d.join("mt/x.mt.json"), r#"{"hwModelSlug":"TRACKER_T1000_E","requiresDfu":true}"#).unwrap();
+        let mut m = serde_json::json!({"systems": [{"system": "meshtastic", "targets": [{"board": "tracker-t1000-e", "meta": "mt/x.mt.json"}]}]});
+        describe_boards(&d, &mut m);
+        assert_eq!(m["systems"][0]["targets"][0]["hw_model_slug"], "TRACKER_T1000_E");
+        assert_eq!(m["systems"][0]["targets"][0]["requires_dfu"], true);
         let _ = fs::remove_dir_all(&d);
     }
 

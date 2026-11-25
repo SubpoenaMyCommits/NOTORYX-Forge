@@ -107,6 +107,68 @@ fn main() -> anyhow::Result<()> {
             }
             s.close();
         }
+        Some("pack-latest") => {
+            let l = forge_lib::update::check_latest()?;
+            println!("{} · {} bytes · {}", l.pack_id, l.size, l.url);
+        }
+        Some("pack-download") => {
+            let l = forge_lib::update::check_latest()?;
+            let mut last = 0u64;
+            let root = forge_lib::update::download_pack(&l, std::path::Path::new(&args[1]), &mut |p| {
+                if p.stage != "downloading" || p.done >= last + (100 << 20) {
+                    eprintln!("[{}] {} / {} MB", p.stage, p.done >> 20, p.total >> 20);
+                    last = p.done;
+                }
+            })?;
+            println!("imported to {}", root.display());
+        }
+        Some("mt-update") => {
+            // Firmware update the way the app does it on nRF52/RP2040: ask the radio to
+            // switch to update mode, copy the board's UF2 from the pack, open it again.
+            let (port, dir) = (&args[1], std::path::Path::new(&args[2]));
+            let mut s = Session::new(target(port));
+            let before = s.read(&log)?;
+            let pio = before.my_info["pio_env"].as_str().unwrap_or("").to_string();
+            let m: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json"))?)?;
+            let sys = m["systems"].as_array().unwrap().iter().find(|x| x["system"] == "meshtastic").ok_or_else(|| anyhow::anyhow!("no Meshtastic in pack"))?;
+            let t = sys["targets"].as_array().unwrap().iter().find(|t| t["board"] == pio.as_str()).ok_or_else(|| anyhow::anyhow!("no {pio} in pack"))?;
+            let f = t["files"].as_array().unwrap().iter().find(|f| f["part"] == "uf2").ok_or_else(|| anyhow::anyhow!("{pio} has no UF2 file"))?;
+            println!("node {} board {} fw {} -> pack {}", before.node_id, pio, before.metadata["firmware_version"], sys["version"]);
+            if !args.iter().any(|a| a == "--yes") {
+                println!("Dry run: nothing sent. Add --yes to update.");
+                s.close();
+                return Ok(());
+            }
+            let drives: Vec<std::path::PathBuf> = forge_lib::firmware::uf2_drives().into_iter().map(|d| d.path).collect();
+            let t0 = Instant::now();
+            s.enter_update_mode(&log)?;
+            drop(s);
+            let Some(drive) = forge_lib::update::wait_new_uf2(&drives, Duration::from_secs(20)) else {
+                anyhow::bail!("No update drive appeared within 20 s; the radio needs a double-tap of reset");
+            };
+            println!("update drive {} after {:.1} s", drive.name, t0.elapsed().as_secs_f32());
+            forge_lib::firmware::flash_uf2(dir, f["file"].as_str().unwrap(), f["sha256"].as_str().unwrap(), &drive.path)?;
+            println!("copied {} after {:.1} s", f["file"], t0.elapsed().as_secs_f32());
+            let until = Instant::now() + Duration::from_secs(120);
+            std::thread::sleep(Duration::from_secs(4));
+            let after = loop {
+                let mut s2 = Session::new(target(port));
+                match s2.read(&log) {
+                    Ok(st) => {
+                        s2.close();
+                        break st;
+                    }
+                    Err(e) if Instant::now() < until => {
+                        eprintln!("[wait] {e:#}");
+                        std::thread::sleep(Duration::from_secs(3));
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            println!("back after {:.1} s: fw {}", t0.elapsed().as_secs_f32(), after.metadata["firmware_version"]);
+            let same = before.owner["long_name"] == after.owner["long_name"] && before.config.get("lora") == after.config.get("lora") && before.channels == after.channels;
+            println!("settings kept: {same}");
+        }
         Some("get") => {
             // Read-only: print one field.
             let mut s = Session::new(target(&args[1]));

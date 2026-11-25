@@ -9,6 +9,7 @@ pub mod meshtastic;
 pub mod proto;
 pub mod schema;
 pub mod snapshots;
+pub mod update;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -339,6 +340,135 @@ async fn esp_flash(
     .await
 }
 
+// ---------- New firmware ----------
+
+/// Look for a newer firmware pack online (only latest.json is fetched).
+#[tauri::command]
+async fn firmware_latest() -> R<update::Latest> {
+    blocking(update::check_latest).await
+}
+
+/// Download, check and import the pack `latest.json` describes.
+#[tauri::command]
+async fn firmware_download(app: AppHandle, latest: update::Latest) -> R<String> {
+    let dest = data_dir(&app)?.join("firmware");
+    blocking(move || {
+        let mut cb = |p: update::DownloadProgress| {
+            let _ = app.emit("forge-pack-download", p);
+        };
+        Ok(update::download_pack(&latest, &dest, &mut cb)?.display().to_string())
+    })
+    .await
+}
+
+/// The board's entry in the pack itself (not what the window sent).
+fn pack_target(pack_root: &std::path::Path, system: &str, board: &str, variant: Option<&str>) -> anyhow::Result<serde_json::Value> {
+    let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(pack_root.join("manifest.json"))?)?;
+    let sys = m["systems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["system"] == system)
+        .ok_or_else(|| anyhow::anyhow!("The firmware pack has no {system} firmware"))?;
+    sys["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["board"] == board && variant.filter(|v| !v.is_empty()).is_none_or(|v| t["variant"] == v))
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("The firmware pack has nothing for the {board}"))
+}
+
+#[derive(Serialize)]
+struct UpdateStarted {
+    /// "esp": flashed over serial. "uf2": copied to the board's update drive.
+    /// "needs_reset": the board didn't switch to update mode by itself.
+    method: String,
+    port: String,
+}
+
+/// Update an open radio to the pack's firmware for its board, keeping its
+/// settings. The radio is closed first; the window reconnects afterwards.
+#[tauri::command]
+async fn firmware_update(
+    app: AppHandle,
+    forge: State<'_, Forge>,
+    id: String,
+    system: String,
+    pack_root: String,
+    board: String,
+    variant: Option<String>,
+) -> R<UpdateStarted> {
+    let root = PathBuf::from(&pack_root);
+    let t = pack_target(&root, &system, &board, variant.as_deref()).map_err(err)?;
+    let files: Vec<String> = t["files"].as_array().into_iter().flatten().filter_map(|f| f["part"].as_str().map(String::from)).collect();
+    let uf2 = files.iter().any(|p| p == "uf2");
+    let esp = files.iter().any(|p| p == "app0" || p == "app");
+    if !uf2 && !esp {
+        return Err(format!("Forge can't update the {board} by itself. Use the board maker's tool."));
+    }
+    let log = logger(&app, &id);
+    let (port, mt) = if system == "meshtastic" {
+        let s = forge.sessions.lock().unwrap().remove(&id).ok_or("That radio isn't open any more")?;
+        let port = match &s.lock().unwrap().target {
+            Target::Serial { port } => port.clone(),
+            _ => {
+                forge.sessions.lock().unwrap().insert(id.clone(), s.clone());
+                return Err("Firmware updates need a USB cable. Connect the radio by USB and open it again.".into());
+            }
+        };
+        (port, Some(s))
+    } else {
+        let s = forge.mc.lock().unwrap().remove(&id).ok_or("That radio isn't open any more")?;
+        let port = match &s.lock().unwrap().target {
+            Target::Serial { port } => port.clone(),
+            _ => {
+                forge.mc.lock().unwrap().insert(id.clone(), s.clone());
+                return Err("Firmware updates need a USB cable. Connect the radio by USB and open it again.".into());
+            }
+        };
+        s.lock().unwrap().close();
+        (port, None)
+    };
+    blocking(move || {
+        if !uf2 {
+            if let Some(s) = &mt {
+                s.lock().unwrap().close();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let platform = t["platform"].as_str().unwrap_or("").to_string();
+            let plan = esp::plan(&system, &t, &platform, esp::Mode::Update)?;
+            log("firmware", &format!("Updating over USB: {}", plan.steps.iter().map(|s| s.what.as_str()).collect::<Vec<_>>().join(", ")));
+            let app2 = app.clone();
+            let mut cb = move |p: esp::EspProgress| {
+                let _ = app2.emit("forge-flash", p);
+            };
+            esp::flash(&root, &port, &plan, &mut cb)?;
+            log("firmware", "Written and checked; the radio is restarting");
+            return Ok(UpdateStarted { method: "esp".into(), port });
+        }
+        let before: Vec<PathBuf> = firmware::uf2_drives().into_iter().map(|d| d.path).collect();
+        match &mt {
+            Some(s) => s.lock().unwrap().enter_update_mode(&log)?,
+            None => {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                log("firmware", "Asking the radio to restart into update mode");
+                update::touch_1200(&port)?;
+            }
+        }
+        let Some(drive) = update::wait_new_uf2(&before, std::time::Duration::from_secs(20)) else {
+            log("warn", "The board didn't switch to update mode by itself");
+            return Ok(UpdateStarted { method: "needs_reset".into(), port });
+        };
+        let f = t["files"].as_array().into_iter().flatten().find(|f| f["part"] == "uf2").cloned().unwrap_or_default();
+        log("firmware", &format!("Copying the update to {}", drive.name));
+        firmware::flash_uf2(&root, f["file"].as_str().unwrap_or(""), f["sha256"].as_str().unwrap_or(""), &drive.path)?;
+        log("firmware", "Copied; the radio is restarting into the new firmware");
+        Ok(UpdateStarted { method: "uf2".into(), port })
+    })
+    .await
+}
+
 /// Kit files hold shared channel keys, so they're written for your eyes only
 /// (0600 on Mac/Linux) and only with the kit extension, at a path you picked.
 fn kit_path(path: &str) -> R<PathBuf> {
@@ -402,7 +532,10 @@ pub fn run() {
             mc_disconnect,
             mc_snapshot_load,
             kit_save,
-            kit_load
+            kit_load,
+            firmware_latest,
+            firmware_download,
+            firmware_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running NOTORYX Forge");

@@ -97,6 +97,10 @@ export interface FirmwareTarget {
   mcu?: string;
   role?: string;
   variant?: string;
+  /** Meshtastic: the hardware model the radio reports (TRACKER_T1000_E). */
+  hw_model_slug?: string | null;
+  /** Meshtastic: the board updates through its UF2 drive. */
+  requires_dfu?: boolean;
   files: FirmwareFile[];
 }
 

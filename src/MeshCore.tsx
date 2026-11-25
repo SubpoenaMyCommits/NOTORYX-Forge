@@ -1,5 +1,5 @@
 // MeshCore workspace: open radios, edit settings, review and write, team kits.
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { api, inApp, pickKitOpen, pickKitSave } from "./api";
 import { ChangeList } from "./ChangeList";
 import { rememberPortName } from "./Views";
@@ -67,7 +67,11 @@ export function useMeshCore() {
     if (id === cur) setCur("");
   };
   const written = (id: string, after: McState) => setRadios((rs) => rs.map((r) => (r.id === id ? { id, read: after, draft: draftOfMc(after) } : r)));
-  return { radios, cur, setCur, radio, busy, error, setError, connect, openAll, edit, discard, readAgain, close, written, kit, setKit, nums, setNums };
+  /** Forget a radio Forge already let go of (a firmware update closes it). */
+  const drop = (id: string) => { setRadios((rs) => rs.filter((r) => r.id !== id)); setCur((c) => (c === id ? "" : c)); };
+  /** Add a radio opened elsewhere (after an update, or by Open every radio). */
+  const adopt = (id: string, st: McState) => { put(id, st); setCur((c) => c || id); };
+  return { radios, cur, setCur, radio, busy, error, setError, connect, openAll, edit, discard, readAgain, close, written, drop, adopt, kit, setKit, nums, setNums };
 }
 export type MeshCoreApi = ReturnType<typeof useMeshCore>;
 
@@ -84,7 +88,7 @@ const GROUPS: { id: Group; title: string; companion: boolean; cli: boolean }[] =
   { id: "advanced", title: "Advanced", companion: true, cli: true },
 ];
 
-export function McProgram({ mc }: { mc: MeshCoreApi }) {
+export function McProgram({ mc, firmware }: { mc: MeshCoreApi; firmware?: ReactNode }) {
   const [group, setGroup] = useState<Group>("identity");
   const r = mc.radio!;
   const companion = r.read.kind === "companion";
@@ -112,6 +116,7 @@ export function McProgram({ mc }: { mc: MeshCoreApi }) {
             <span>Radio</span><span>{(() => { const x = splitRadio(r.read.settings.radio); return x.freq ? `${x.freq} MHz · ${x.bw} kHz · SF${x.sf} · CR${x.cr}` : "—"; })()}</span>
             {companion && <><span>Channels</span><span>{r.read.channels.filter((c) => c.name || c.secret !== EMPTY_KEY).length} of {r.read.max_channels}</span></>}
           </div>
+          {firmware}
           <div className="row"><button className="btn small" onClick={() => mc.close(r.id)}>Close radio</button></div>
         </div>
         <nav className="tree" aria-label="Settings">

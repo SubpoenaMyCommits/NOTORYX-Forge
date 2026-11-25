@@ -362,6 +362,20 @@ impl Session {
         Ok(WriteResult { written: msgs.len(), acked, verified, mismatches, after: Some(after) })
     }
 
+    /// Ask an nRF52 or RP2040 radio to restart into its UF2 bootloader, so new
+    /// firmware can be copied to it like a USB drive. The radio usually drops the
+    /// connection before it can acknowledge, so a missing ack isn't an error.
+    pub fn enter_update_mode(&mut self, log: Log) -> Result<()> {
+        let my = self.state.as_ref().map(|s| s.node_num).ok_or_else(|| anyhow!("Read the radio first"))?;
+        log("firmware", "Asking the radio to restart into update mode");
+        if let Err(e) = self.admin(my, "enter_dfu_mode_request", PValue::Bool(true), log) {
+            log("firmware", &format!("Connection closed ({e:#}); the radio is probably restarting"));
+        }
+        // Let go of the port without the usual goodbye: the radio is restarting.
+        self.link = None;
+        Ok(())
+    }
+
     fn read_back(&mut self, log: Log) -> Result<RadioState> {
         let until = Instant::now() + Duration::from_secs(90);
         let mut last = None;
