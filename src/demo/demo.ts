@@ -106,10 +106,21 @@ export async function write(id: string, plan: Plan): Promise<WriteResult> {
 }
 export const disconnect = async (id: string) => void radios.delete(id);
 export const snapshots = async () => [
-  { file: "a/1", node_id: "!a1b2c3d4", label: "Read on the bench", read_at: new Date().toISOString(), name: "Base Camp 1" },
-  { file: "a/0", node_id: "!a1b2c3d4", label: "Before trail trip", read_at: "2026-11-12T18:02:00", name: "Base Camp 1" },
+  { file: "a/1", node_id: "!a1b2c3d4", label: "Read on the bench", read_at: new Date().toISOString(), name: "Base Camp 1", system: "meshtastic" as const },
+  { file: "a/0", node_id: "!a1b2c3d4", label: "Before trail trip", read_at: "2026-11-12T18:02:00", name: "Base Camp 1", system: "meshtastic" as const },
+  { file: "mc/0", node_id: "d00dfeed", label: "Read on the bench", read_at: "2026-11-20T09:15:00", name: "D00DFEED", system: "meshcore" as const },
 ];
-export const loadSnapshot = async (_f: string) => ({ label: "demo", state: sample("demo", 0) });
+export const loadSnapshot = async (f: string) => {
+  const st = sample("demo", 0);
+  // The older demo snapshot differs a little, so restoring it shows real changes.
+  if (f === "a/0") { st.config.lora = { ...st.config.lora, hop_limit: 5 }; st.owner = { ...st.owner, short_name: "BC" }; }
+  return { label: f === "a/0" ? "Before trail trip" : "Read on the bench", state: st };
+};
+export const mcLoadSnapshot = async (_f: string) => {
+  const st = mcSample(0);
+  st.settings = { ...st.settings, tx: "20" };
+  return { label: "Read on the bench", meshcore: st };
+};
 export const firmwarePacks = async (): Promise<Pack[]> => [
   {
     root: "demo",

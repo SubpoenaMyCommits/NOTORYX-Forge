@@ -112,20 +112,43 @@ export function ConnectView({ system = "meshtastic", onConnect, onShow, open, bu
   );
 }
 
-export function SnapshotsView({ nodeId }: { nodeId?: string }) {
+export interface OpenRadio { id: string; system: "meshtastic" | "meshcore"; nodeId: string; name: string }
+
+export function SnapshotsView({ nodeId, radios = [], onUse }: { nodeId?: string; radios?: OpenRadio[]; onUse?: (s: SnapshotEntry, targetId: string) => void }) {
   const [list, setList] = useState<SnapshotEntry[]>([]);
+  const [copyTo, setCopyTo] = useState<Record<string, string>>({});
   useEffect(() => { api.snapshots(nodeId).then(setList).catch(() => setList([])); }, [nodeId]);
+  const norm = (n: string) => n.replace(/^!/, "");
   return (
     <div className="page">
       <div className="lbl">Snapshots</div>
       <h1>Every read, kept on this computer</h1>
-      <p className="sub">Forge saves a snapshot each time it reads a radio and after every write. They include channel keys, so they stay in your user folder and are never uploaded.</p>
+      <p className="sub">Forge saves a snapshot each time it reads a radio and after every write. They include channel keys, so they stay in your user folder and are never uploaded. <b>Restore</b> puts a radio back the way it was; <b>Copy</b> uses a snapshot as a template for another radio, which keeps its own name and keys. Both open the changes for review first.</p>
       {list.length === 0 ? <p className="empty">No snapshots yet. Read a radio to make the first one.</p> : (
         <table className="fw">
-          <thead><tr><th>When</th><th>Radio</th><th>Node</th><th>What</th></tr></thead>
-          <tbody>{list.map((s) => (
-            <tr key={s.file}><td>{new Date(s.read_at).toLocaleString()}</td><td>{s.name || "—"}</td><td className="mono">{s.node_id}</td><td>{s.label}</td></tr>
-          ))}</tbody>
+          <thead><tr><th>When</th><th>Radio</th><th>Node</th><th>What</th>{onUse && <th>Use</th>}</tr></thead>
+          <tbody>{list.map((s) => {
+            const sys = s.system ?? "meshtastic";
+            const self = radios.find((r) => r.system === sys && norm(r.nodeId) === norm(s.node_id));
+            const others = radios.filter((r) => r.system === sys && r !== self);
+            return (
+              <tr key={s.file}><td>{new Date(s.read_at).toLocaleString()}</td><td>{s.name || "—"}</td><td className="mono">{s.node_id}</td><td>{s.label}</td>
+                {onUse && <td>
+                  <div className="row" style={{ marginTop: 0, justifyContent: "flex-start", flexWrap: "wrap", gap: 6 }}>
+                    {self && <button className="btn small" onClick={() => onUse(s, self.id)} title="Load this snapshot into the radio's editor; you review the changes before writing">Restore</button>}
+                    {others.length > 0 && <>
+                      <select aria-label="Copy this snapshot to" value={copyTo[s.file] ?? ""} onChange={(e) => setCopyTo((c) => ({ ...c, [s.file]: e.target.value }))}>
+                        <option value="">Copy to…</option>
+                        {others.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                      </select>
+                      <button className="btn small" disabled={!copyTo[s.file]} onClick={() => onUse(s, copyTo[s.file])}>Copy</button>
+                    </>}
+                    {!self && !others.length && <span className="sub">Open a {sys === "meshcore" ? "MeshCore" : "Meshtastic"} radio to use it</span>}
+                  </div>
+                </td>}
+              </tr>
+            );
+          })}</tbody>
         </table>
       )}
     </div>
@@ -134,7 +157,10 @@ export function SnapshotsView({ nodeId }: { nodeId?: string }) {
 
 const MB = (n: number) => `${(n / 1048576).toFixed(n > 10485760 ? 0 : 1)} MB`;
 
-export function FirmwareView() {
+/** An open radio's firmware build, shown first on the Firmware tab. */
+export interface MyBoard { system: "meshtastic" | "meshcore"; board: string; variant?: string; name: string }
+
+export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
   const [packs, setPacks] = useState<Pack[]>([]);
   const [q, setQ] = useState("");
   const [sys, setSys] = useState<"meshtastic" | "meshcore">("meshtastic");
@@ -152,7 +178,13 @@ export function FirmwareView() {
   }, []);
   const pack = packs[0];
   const system = pack?.manifest.systems.find((s) => s.system === sys);
-  const rows = useMemo(() => (system?.targets ?? []).filter((t) => `${t.board} ${t.name ?? ""} ${t.role ?? ""} ${t.variant ?? ""} ${t.platform ?? ""}`.toLowerCase().includes(q.toLowerCase())), [system, q]);
+  const owners = (t: FirmwareTarget) => mine.filter((m) => m.system === sys && m.board === t.board && (!m.variant || m.variant === t.variant)).map((m) => m.name);
+  const rows = useMemo(() => {
+    const hit = (system?.targets ?? []).filter((t) => `${t.board} ${t.name ?? ""} ${t.role ?? ""} ${t.variant ?? ""} ${t.platform ?? ""}`.toLowerCase().includes(q.toLowerCase()));
+    // Builds for the radios you have open come first.
+    const own = (t: FirmwareTarget) => mine.some((m) => m.system === sys && m.board === t.board && (!m.variant || m.variant === t.variant));
+    return [...hit.filter(own), ...hit.filter((t) => !own(t))];
+  }, [system, q, mine, sys]);
   const doImport = async () => {
     const f = await pickFile();
     if (!f) return;
@@ -206,7 +238,7 @@ export function FirmwareView() {
               const note = sys === "meshcore" ? meshcorePowerNote(system.version, t) : null;
               return (
                 <tr key={`${t.board}-${t.variant ?? ""}`}>
-                  <td>{t.name ?? t.board}</td>
+                  <td>{t.name ?? t.board}{owners(t).length > 0 && <> <span className="pill cool" title="A radio you have open runs this build">Your radio: {owners(t).join(", ")}</span></>}</td>
                   <td>{sys === "meshcore" ? (t.variant ?? t.role ?? "").replace(/_/g, " ") : t.platform}
                     {note && <> <span className="pill heat" title={note}>Low-battery restart off</span></>}</td>
                   <td className="mono">{t.files.map((f) => `${f.part ?? "file"} ${MB(f.size)}`).join(" · ")}</td>

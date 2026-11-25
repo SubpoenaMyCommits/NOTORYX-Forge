@@ -71,7 +71,9 @@ export function useMeshCore() {
   const drop = (id: string) => { setRadios((rs) => rs.filter((r) => r.id !== id)); setCur((c) => (c === id ? "" : c)); };
   /** Add a radio opened elsewhere (after an update, or by Open every radio). */
   const adopt = (id: string, st: McState) => { put(id, st); setCur((c) => c || id); };
-  return { radios, cur, setCur, radio, busy, error, setError, connect, openAll, edit, discard, readAgain, close, written, drop, adopt, kit, setKit, nums, setNums };
+  /** Replace a radio's draft (a restored snapshot or a copy from another radio). */
+  const setDraft = (id: string, draft: McDraft) => setRadios((rs) => rs.map((r) => (r.id === id ? { ...r, draft } : r)));
+  return { radios, cur, setCur, radio, busy, error, setError, connect, openAll, edit, discard, readAgain, close, written, drop, adopt, setDraft, kit, setKit, nums, setNums };
 }
 export type MeshCoreApi = ReturnType<typeof useMeshCore>;
 

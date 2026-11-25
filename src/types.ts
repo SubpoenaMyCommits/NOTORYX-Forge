@@ -81,6 +81,7 @@ export interface SnapshotEntry {
   label: string;
   read_at: string;
   name: string;
+  system?: "meshtastic" | "meshcore";
 }
 
 export interface FirmwareFile {

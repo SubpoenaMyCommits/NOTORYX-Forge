@@ -244,3 +244,8 @@ table.fw td.mono { font-family: var(--f-data); font-size: 12px; }
 .upitem.reset { border-color: var(--heat-rim); }
 .upitem .bad { color: var(--bad); }
 .upitem .heat { color: var(--heat); }
+
+/* Copy settings to another radio */
+.copyto { margin-top: 10px; font-size: 13px; }
+.copyto summary { cursor: pointer; color: var(--dim); }
+.copyto[open] summary { color: inherit; margin-bottom: 4px; }

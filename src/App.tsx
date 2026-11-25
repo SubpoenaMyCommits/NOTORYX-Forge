@@ -9,9 +9,11 @@ import { ChangeList } from "./ChangeList";
 import { TeamView } from "./Team";
 import { newKit, type Kit } from "./kit";
 import { McBar, McProgram, McReview, McTeam, useMeshCore } from "./MeshCore";
-import type { Change, LogLine, Obj, Plan, RadioState, Schema, Target, WriteResult } from "./types";
+import type { Change, LogLine, Obj, Plan, RadioState, Schema, SnapshotEntry, Target, WriteResult } from "./types";
 import type { McState } from "./mc";
 import { FirmwareStatus, NewFirmwareBanner, UpdateSheet, UpdatesCard, keepPrint, useFirmware, type UpdateItem } from "./Update";
+import { CopyToRadio } from "./CopyTo";
+import { cloneDraft, cloneDraftMc, restoreDraft, restoreDraftMc } from "./clone";
 import { isMatch, matchMeshCore, matchMeshtastic, remembered, type NoMatch, type UpdateMatch } from "./updates";
 
 type Tab = "radios" | "program" | "team" | "snapshots" | "firmware";
@@ -40,6 +42,7 @@ export default function App() {
   const fw = useFirmware();
   const [updating, setUpdating] = useState<UpdateItem[] | null>(null);
   const [picked, setPicked] = useState(0);
+  const [notice, setNotice] = useState("");
 
   useEffect(() => { api.schema().then(setSchema).catch((e) => setError(String(e))); }, []);
   useEffect(() => onLog((l) => setLog((x) => [...x.slice(-400), l])), []);
@@ -174,6 +177,50 @@ export default function App() {
     }
   };
 
+  // Restore from a snapshot, or copy settings between radios: both only fill the
+  // target's draft and open it, so every change is reviewed before it's written.
+  const showDraft = (system: "meshtastic" | "meshcore", id: string, what: string) => {
+    pickSystem(system);
+    if (system === "meshcore") mc.setCur(id); else setCur(id);
+    setTab("program"); setError("");
+    setNotice(`${what} Check the changes waiting, then Review and write.`);
+  };
+  const copyMt = (source: RadioState, targetId: string, wifi: boolean, what: string) => {
+    const t = radios.find((r) => r.id === targetId);
+    if (!t) return;
+    setRadios((rs) => rs.map((r) => (r.id === targetId ? { ...r, draft: cloneDraft(source, t.read, { wifi }) } : r)));
+    showDraft("meshtastic", targetId, what);
+  };
+  const copyMc = (source: McState, targetId: string, what: string) => {
+    const t = mc.radios.find((r) => r.id === targetId);
+    if (!t) return;
+    try { mc.setDraft(targetId, cloneDraftMc(source, t.read)); showDraft("meshcore", targetId, what); }
+    catch (e) { setNotice(String(e instanceof Error ? e.message : e)); }
+  };
+  const useSnapshot = async (s: SnapshotEntry, targetId: string) => {
+    try {
+      if ((s.system ?? "meshtastic") === "meshtastic") {
+        const snap = (await api.loadSnapshot(s.file)).state;
+        const t = radios.find((r) => r.id === targetId);
+        if (!t) return;
+        if (snap.node_id === t.read.node_id) {
+          setRadios((rs) => rs.map((r) => (r.id === targetId ? { ...r, draft: restoreDraft(snap, t.read) } : r)));
+          showDraft("meshtastic", targetId, `Snapshot "${s.label}" loaded.`);
+        } else copyMt(snap, targetId, false, `Settings from ${s.name || s.node_id}'s snapshot copied in.`);
+      } else {
+        const snap = (await api.mcLoadSnapshot(s.file)).meshcore;
+        const t = mc.radios.find((r) => r.id === targetId);
+        if (!t) return;
+        if (snap.node_id === t.read.node_id) { mc.setDraft(targetId, restoreDraftMc(snap, t.read)); showDraft("meshcore", targetId, `Snapshot "${s.label}" loaded.`); }
+        else copyMc(snap, targetId, `Settings from ${s.name || s.node_id}'s snapshot copied in.`);
+      }
+    } catch (e) { setNotice(String(e instanceof Error ? e.message : e)); }
+  };
+  const openRadios = [
+    ...radios.map((r) => ({ id: r.id, system: "meshtastic" as const, nodeId: r.read.node_id, name: String(r.read.owner.long_name || r.read.node_id) })),
+    ...mc.radios.map((r) => ({ id: r.id, system: "meshcore" as const, nodeId: r.read.node_id, name: r.read.settings.name || r.read.node_id })),
+  ];
+
   const extra = useMemo(() => radio ? sectionGroups(Object.keys(radio.read.config), Object.keys(radio.read.module_config)) : { config: [], modules: [] }, [radio]);
   const allGroups: Group[] = [...START, ...extra.config, ...extra.modules];
   const g = allGroups.find((x) => x.id === group) ?? START[0];
@@ -229,22 +276,26 @@ export default function App() {
       </div>
 
       <NewFirmwareBanner fw={fw} updatable={due.length} onUpdateAll={() => setUpdating(due)} />
+      {notice && tab === "program" && <div className="fwstrip ok"><span>{notice}</span><button className="btn small" onClick={() => setNotice("")}>OK</button></div>}
       {tab === "radios" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><ConnectView system={system} onConnect={connect} busy={isMc ? mc.busy : busy} error={isMc ? mc.error : error}
           open={Object.fromEntries([...radios.map((r) => [r.id, String(r.read.owner.long_name ?? r.read.node_id)]), ...mc.radios.map((r) => [r.id, `${r.read.settings.name || r.read.node_id} (MeshCore)`])])}
           onShow={(id) => { const m = mc.radios.some((r) => r.id === id); pickSystem(m ? "meshcore" : "meshtastic"); if (m) mc.setCur(id); else setCur(id); setTab("program"); }} /></div>}
       {tab === "team" && isMc && <div className="main" style={{ gridTemplateColumns: "1fr" }}><McTeam mc={mc} skipPorts={radios.map((r) => r.id)} /></div>}
-      {tab === "program" && isMc && mc.radio && <McProgram mc={mc} firmware={fwMatch[mc.radio.id] && <FirmwareStatus system="meshcore" nodeId={mc.radio.read.node_id} match={fwMatch[mc.radio.id]} onUpdate={() => updateOne(mc.radio!.id)} onPicked={() => setPicked((n) => n + 1)} />} />}
+      {tab === "program" && isMc && mc.radio && <McProgram mc={mc} firmware={<>
+        <CopyToRadio system="meshcore" others={openRadios.filter((o) => o.system === "meshcore" && o.id !== mc.radio!.id)} onCopy={(to) => copyMc(mc.radio!.read, to, `Settings from ${mc.radio!.read.settings.name || mc.radio!.read.node_id} copied in.`)} />
+        {fwMatch[mc.radio.id] && <FirmwareStatus system="meshcore" nodeId={mc.radio.read.node_id} match={fwMatch[mc.radio.id]} onUpdate={() => updateOne(mc.radio!.id)} onPicked={() => setPicked((n) => n + 1)} />}
+      </>} />}
       {tab === "program" && isMc && !mc.radio && <div className="main" style={{ gridTemplateColumns: "1fr" }}><div className="page"><p className="sub">No MeshCore radio is open. Open one on the Radios tab.</p></div></div>}
       {tab === "team" && !isMc && schema && <div className="main" style={{ gridTemplateColumns: "1fr" }}>
         <TeamView schema={schema} members={radios} nums={kitNums} setNums={setKitNums} kit={kit} setKit={setKit}
           onWritten={written} onOpenAll={openAll} opening={opening} />
         {error && <div className="page" style={{ paddingTop: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div></div>}
       </div>}
-      {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView /></div>}
+      {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView radios={openRadios} onUse={useSnapshot} /></div>}
       {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr", alignContent: "start" }}>
         <UpdatesCard fw={fw} items={updateItems} others={notUpdatable} onOpenAll={openEverything} opening={opening} onUpdate={setUpdating} />
         {error && <div className="page" style={{ paddingTop: 8, paddingBottom: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div></div>}
-        <FirmwareView key={fw.pack?.manifest.id} />
+        <FirmwareView key={fw.pack?.manifest.id} mine={updateItems.map((i) => ({ system: i.system, board: i.match.target.board, variant: i.match.target.variant, name: i.name }))} />
       </div>}
       {tab === "program" && !isMc && radio && schema && (
         <div className="main">
@@ -260,6 +311,7 @@ export default function App() {
                 <span>Preset</span><span>{String(lora.modem_preset ?? "—").replace(/_/g, " ")}</span>
                 <span>Channels</span><span>{radio.read.channels.filter((c) => c.role !== "DISABLED").length} of {radio.read.channels.length}</span>
               </div>
+              <CopyToRadio system="meshtastic" others={openRadios.filter((o) => o.system === "meshtastic" && o.id !== radio.id)} onCopy={(to, wifi) => copyMt(radio.read, to, wifi, `Settings from ${String(owner.long_name || radio.read.node_id)} copied in.`)} />
               {fwMatch[radio.id] && <FirmwareStatus system="meshtastic" nodeId={radio.read.node_id} match={fwMatch[radio.id]} onUpdate={() => updateOne(radio.id)} onPicked={() => setPicked((n) => n + 1)} />}
               <div className="row"><button className="btn small" onClick={() => close(radio.id)}>Close radio</button></div>
             </div>

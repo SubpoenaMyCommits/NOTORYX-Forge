@@ -27,6 +27,8 @@ export const api = {
     inApp ? invoke("snapshot_list", { nodeId: nodeId ?? null }) : demo.snapshots(),
   loadSnapshot: (file: string): Promise<{ label: string; state: RadioState }> =>
     inApp ? invoke("snapshot_load", { file }) : demo.loadSnapshot(file),
+  mcLoadSnapshot: (file: string): Promise<{ label: string; meshcore: McState }> =>
+    inApp ? invoke("mc_snapshot_load", { file }) : demo.mcLoadSnapshot(file),
   firmwarePacks: (): Promise<Pack[]> => (inApp ? invoke("firmware_packs") : demo.firmwarePacks()),
   importFirmware: (zip: string): Promise<string> => (inApp ? invoke("firmware_import", { zip }) : Promise.reject("Import works in the app")),
   uf2Drives: (): Promise<Uf2Drive[]> => (inApp ? invoke("uf2_drives") : Promise.resolve([])),
