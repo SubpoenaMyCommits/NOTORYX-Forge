@@ -19,6 +19,7 @@ describe("firmware notes", () => {
     expect(meshcorePowerNote("1.18.0", { board: "RAK_3401", role: "room_server" })).toBe(MC_NRF52_POWER_NOTE);
     expect(meshcorePowerNote("1.19.2", { board: "Heltec_t114", role: "repeater" })).toBe(MC_NRF52_POWER_NOTE);
     expect(meshcorePowerNote("1.18.0", { board: "SenseCap_Solar", role: "repeater" })).toBe(MC_NRF52_POWER_NOTE);
+    expect(meshcorePowerNote("1.19.0", { board: "Heltec_MeshPocket_V2", role: "repeater" })).toBe(MC_NRF52_POWER_NOTE);
   });
 
   it("stays quiet where nothing changed", () => {

@@ -13,6 +13,7 @@ const MC_NRF52_POWER_BOARDS = new Set([
   "gat562_mesh_evb_pro",
   "gat562_mesh_tracker_pro",
   "gat562_mesh_watch13",
+  "heltec_meshpocket_v2",
   "heltec_t096",
   "heltec_t1",
   "heltec_t114",
