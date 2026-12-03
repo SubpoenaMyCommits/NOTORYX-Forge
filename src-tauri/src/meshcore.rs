@@ -585,6 +585,8 @@ impl McSession {
         // Radio settings (frequency, bandwidth, spreading factor, coding rate) apply after a restart.
         let restart = plan.settings.get("radio").is_some_and(|r| !before.settings.get("radio").is_some_and(|b| same_value(b, r)));
         if restart && mismatches.is_empty() {
+            // Give the radio a moment to finish saving to flash before it restarts.
+            std::thread::sleep(Duration::from_millis(1500));
             log("write", "Restarting the radio so the new radio settings take effect");
             if companion {
                 let mut p = vec![CMD_REBOOT];

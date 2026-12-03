@@ -253,6 +253,23 @@ impl Session {
             raw.owner = Some(me);
         }
         st.channels = raw.channels.values().map(to_json).collect();
+        // A read that ended early can look complete. Say what's missing, so a
+        // write never fills a gap with blanks.
+        let mut gaps: Vec<String> = Vec::new();
+        if raw.owner.is_none() {
+            gaps.push("owner (name and keys)".into());
+        }
+        for s in ["device", "lora"] {
+            if !raw.config.contains_key(s) {
+                gaps.push(format!("{s} settings"));
+            }
+        }
+        if !raw.channels.is_empty() && raw.channels.len() < 8 {
+            gaps.push(format!("channels ({} of 8 slots)", raw.channels.len()));
+        }
+        if !gaps.is_empty() {
+            log("warn", &format!("The radio didn't send everything: {}. Those parts can't be changed until a fuller read; press Read again.", gaps.join(", ")));
+        }
         st.read_at = chrono::Local::now().to_rfc3339();
         log(
             "read",
@@ -287,7 +304,11 @@ impl Session {
 
         if let Some(owner) = &plan.owner {
             if Some(owner) != Some(&before.owner) {
-                let orig = raw.owner.clone().unwrap_or_else(|| proto::new("User"));
+                // Without the radio's own owner record, a write would drop fields such
+                // as its public key. Refuse rather than guess.
+                let orig = raw.owner.clone().ok_or_else(|| {
+                    anyhow!("The radio didn't send its owner details (name and keys) in the last read, so they can't be changed safely. Press Read again, then try once more.")
+                })?;
                 msgs.push(("owner".into(), "set_owner", PValue::Message(rebuild(&orig, owner)?)));
             }
         }

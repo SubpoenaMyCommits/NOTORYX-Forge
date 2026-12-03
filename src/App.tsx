@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, inApp, onLog } from "./api";
 import { changes as listChanges, clone, draftOf, planFor, setPath } from "./model";
 import { START, sectionGroups, type Group } from "./groups";
-import { GroupView, validate, type Ctx } from "./Editor";
+import { GroupView, SearchView, validate, type Ctx } from "./Editor";
 import { ConnectView, FirmwareView, SnapshotsView, rememberPortName } from "./Views";
 import { LookPicker } from "./Looks";
 import { ChangeList } from "./ChangeList";
@@ -10,7 +10,7 @@ import { TeamView } from "./Team";
 import { newKit, type Kit } from "./kit";
 import { McBar, McProgram, McReview, McTeam, useMeshCore } from "./MeshCore";
 import type { Change, LogLine, Obj, Plan, RadioState, Schema, SnapshotEntry, Target, WriteResult } from "./types";
-import type { McState } from "./mc";
+import { mcChanges, type McState } from "./mc";
 import { FirmwareStatus, NewFirmwareBanner, UpdateSheet, UpdatesCard, keepPrint, useFirmware, type UpdateItem } from "./Update";
 import { CopyToRadio } from "./CopyTo";
 import { cloneDraft, cloneDraftMc, restoreDraft, restoreDraftMc } from "./clone";
@@ -47,6 +47,21 @@ export default function App() {
   useEffect(() => { api.schema().then(setSchema).catch((e) => setError(String(e))); }, []);
   useEffect(() => onLog((l) => setLog((x) => [...x.slice(-400), l])), []);
   useEffect(() => { document.getElementById("log-end")?.scrollIntoView({ block: "end" }); }, [log]);
+
+  // Ask before the window closes with edits that haven't been written.
+  const unsaved = useRef(0);
+  unsaved.current = radios.reduce((n, r) => n + listChanges(r.read, r.draft).length, 0) + mc.radios.reduce((n, r) => n + mcChanges(r.read, r.draft).length, 0);
+  useEffect(() => {
+    if (!inApp) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    Promise.all([import("@tauri-apps/api/window"), import("@tauri-apps/plugin-dialog")]).then(([w, d]) =>
+      w.getCurrentWindow().onCloseRequested(async (e) => {
+        const n = unsaved.current;
+        if (n && !(await d.ask(`${n} change${n === 1 ? " hasn't" : "s haven't"} been written to the radio${n === 1 ? "" : "s"}. Quit anyway and lose ${n === 1 ? "it" : "them"}?`, { title: "Quit NOTORYX Forge?", kind: "warning", okLabel: "Quit", cancelLabel: "Keep editing" }))) e.preventDefault();
+      })).then((un) => { if (gone) un(); else stop = un; }).catch(() => {});
+    return () => { gone = true; stop?.(); };
+  }, []);
 
   const radio = radios.find((r) => r.id === cur);
   const pending = useMemo(() => (radio ? listChanges(radio.read, radio.draft) : []), [radio]);
@@ -103,6 +118,9 @@ export default function App() {
     catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
   const close = async (id: string) => {
+    const r = radios.find((x) => x.id === id);
+    const edits = r ? listChanges(r.read, r.draft).length : 0;
+    if (edits && !window.confirm(`${String(r!.read.owner.long_name || r!.read.node_id)} has ${edits} change${edits === 1 ? "" : "s"} that haven't been written. Close it and lose them?`)) return;
     await api.disconnect(id).catch(() => {});
     setRadios((rs) => rs.filter((r) => r.id !== id));
     if (id === cur) { setCur(""); setTab("radios"); }
@@ -315,18 +333,21 @@ export default function App() {
               {fwMatch[radio.id] && <FirmwareStatus system="meshtastic" nodeId={radio.read.node_id} match={fwMatch[radio.id]} onUpdate={() => updateOne(radio.id)} onPicked={() => setPicked((n) => n + 1)} />}
               <div className="row"><button className="btn small" onClick={() => close(radio.id)}>Close radio</button></div>
             </div>
-            <input type="text" id="find" placeholder="Search every setting" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <input type="search" id="find" placeholder="Search every setting" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
             <nav className="tree" aria-label="Settings">
               <div className="lbl">Start here</div>
-              {START.map((x) => <NodeBtn key={x.id} g={x} on={x.id === g.id} dirty={dirty(x)} pick={setGroup} />)}
+              {START.map((x) => <NodeBtn key={x.id} g={x} on={!query.trim() && x.id === g.id} dirty={dirty(x)} pick={(id) => { setGroup(id); setQuery(""); }} />)}
               <div className="lbl" style={{ marginTop: 10 }}>Radio settings</div>
-              {extra.config.map((x) => <NodeBtn key={x.id} g={x} on={x.id === g.id} dirty={dirty(x)} pick={setGroup} />)}
+              {extra.config.map((x) => <NodeBtn key={x.id} g={x} on={!query.trim() && x.id === g.id} dirty={dirty(x)} pick={(id) => { setGroup(id); setQuery(""); }} />)}
               <div className="lbl" style={{ marginTop: 10 }}>Modules</div>
-              {extra.modules.map((x) => <NodeBtn key={x.id} g={x} on={x.id === g.id} dirty={dirty(x)} pick={setGroup} />)}
+              {extra.modules.map((x) => <NodeBtn key={x.id} g={x} on={!query.trim() && x.id === g.id} dirty={dirty(x)} pick={(id) => { setGroup(id); setQuery(""); }} />)}
             </nav>
           </aside>
           <main className="editor">
-            <GroupView c={{ schema, read: radio.read, draft: radio.draft, query, set }} g={g} />
+            {error && <div className="errbox" style={{ whiteSpace: "pre-line", marginBottom: 12 }}>{error} <button className="btn small" onClick={() => setError("")}>OK</button></div>}
+            {query.trim()
+              ? <SearchView c={{ schema, read: radio.read, draft: radio.draft, query: query.trim(), set }} groups={allGroups} onOpen={(id) => { setGroup(id); setQuery(""); }} />
+              : <GroupView c={{ schema, read: radio.read, draft: radio.draft, query, set }} g={g} />}
           </main>
           <aside className="tray">
             <div className="lbl">Changes waiting</div>
