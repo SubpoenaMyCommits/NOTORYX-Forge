@@ -17,6 +17,7 @@ import { CopyToRadio } from "./CopyTo";
 import { doctorMc, doctorMt } from "./doctor";
 import { DoctorCard } from "./DoctorCard";
 import { FleetView } from "./FleetView";
+import { RemoteAdminCard } from "./Remote";
 import { cloneDraft, cloneDraftMc, restoreDraft, restoreDraftMc } from "./clone";
 import { isMatch, matchMeshCore, matchMeshtastic, remembered, type NoMatch, type UpdateMatch } from "./updates";
 
@@ -126,8 +127,10 @@ export default function App() {
     const edits = r ? listChanges(r.read, r.draft).length : 0;
     if (edits && !window.confirm(`${String(r!.read.owner.long_name || r!.read.node_id)} has ${edits} change${edits === 1 ? "" : "s"} that haven't been written. Close it and lose them?`)) return;
     await api.disconnect(id).catch(() => {});
-    setRadios((rs) => rs.filter((r) => r.id !== id));
-    if (id === cur) { setCur(""); setTab("radios"); }
+    // Radios read over the mesh go with the radio on the cable that reached them.
+    const gone = (r: Radio) => r.id === id || r.id.endsWith(` via ${id}`);
+    setRadios((rs) => rs.filter((r) => !gone(r)));
+    if (id === cur || cur.endsWith(` via ${id}`)) { setCur(""); setTab("radios"); }
   };
 
   const openReview = async () => {
@@ -151,7 +154,7 @@ export default function App() {
   const cable = { reason: "Connected without a cable. Connect it by USB to update its firmware." };
   const fwMatch = useMemo(() => {
     const m: Record<string, UpdateMatch | NoMatch> = {};
-    for (const r of radios) m[r.id] = usb(r.read.target) ? matchMeshtastic(r.read, fw.pack, remembered("meshtastic", r.read.node_id)) : cable;
+    for (const r of radios) if (!r.read.via) m[r.id] = usb(r.read.target) ? matchMeshtastic(r.read, fw.pack, remembered("meshtastic", r.read.node_id)) : cable;
     for (const r of mc.radios) m[r.id] = usb(r.read.target) ? matchMeshCore(r.read, fw.pack, remembered("meshcore", r.read.node_id)) : cable;
     return m;
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -353,6 +356,7 @@ export default function App() {
               <div style={{ fontFamily: "var(--f-head)", fontSize: 17, fontWeight: 600, marginTop: 6 }}>{String(owner.long_name || radio.read.node_id)}</div>
               <div className="kv">
                 <span>Node</span><span>{radio.read.node_id}</span>
+                {radio.read.via && <><span>Reached</span><span title="Read and written over the mesh">over the mesh via {radio.read.via}</span></>}
                 <span>Firmware</span><span>{String(meta.firmware_version ?? "—")}</span>
                 <span>Hardware</span><span>{String(meta.hw_model ?? owner.hw_model ?? "—")}</span>
                 <span>Region</span><span>{String(lora.region ?? "—")}</span>
@@ -367,6 +371,7 @@ export default function App() {
                 <button className="btn small" onClick={() => close(radio.id)}>Close radio</button>
               </div>
             </div>
+            {!radio.read.via && <RemoteAdminCard via={radio.id} radio={radio.read} onOpened={(id, state) => { setRadios((rs) => [...rs.filter((r) => r.id !== id), { id, read: state, draft: draftOf(state) }]); setCur(id); }} />}
             <input type="search" id="find" placeholder="Search every setting" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
             <nav className="tree" aria-label="Settings">
               <div className="lbl">Start here</div>
@@ -413,7 +418,9 @@ export default function App() {
             <h2 id="rv-h">{review.result ? (review.result.verified ? "Done. The radio matches." : "Written, but not everything stuck") : `Write to ${String(owner.long_name || radio.read.node_id)}?`}</h2>
             <p className="sub" style={{ margin: "0 0 10px" }}>
               {review.result ? (review.result.verified ? "A snapshot of the new settings is saved. Earlier snapshots are kept." : "The radio reported different values for the fields below. It may have refused them, or needs a restart.")
-                : "These go in one transaction. Nothing is written until you press Write."}
+                : radio.read.via
+                  ? `These go over the mesh through ${radio.read.via}, in one transaction. Changing the region, preset or channels can cut this radio off from the mesh: change those in person.`
+                  : "These go in one transaction. Nothing is written until you press Write."}
             </p>
             {!review.result && <ChangeList changes={review.changes} />}
             {review.result && !review.result.verified && <ChangeList changes={review.result.mismatches} label="Radio reports" />}

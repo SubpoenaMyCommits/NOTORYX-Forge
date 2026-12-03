@@ -1,7 +1,7 @@
 {
   "name": "notoryx-forge",
   "private": true,
-  "version": "0.1.0-test.8",
+  "version": "0.1.0-test.9",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {

@@ -24,6 +24,9 @@ export const api = {
   changes: (id: string, plan: Plan): Promise<Change[]> => (inApp ? invoke("changes", { id, plan }) : demo.changes(id, plan)),
   write: (id: string, plan: Plan): Promise<WriteResult> => (inApp ? invoke("write", { id, plan }) : demo.write(id, plan)),
   disconnect: (id: string): Promise<void> => (inApp ? invoke("disconnect", { id }) : demo.disconnect(id)),
+  /** Read another radio over the mesh, through the radio on the cable (`via`). */
+  remoteOpen: (via: string, node: string): Promise<{ id: string; state: RadioState }> => (inApp ? invoke("remote_open", { via, node }) : demo.remoteOpen(via, node)),
+  publicKey: (id: string): Promise<string | null> => (inApp ? invoke("public_key", { id }) : demo.publicKey(id)),
   snapshots: (nodeId?: string): Promise<SnapshotEntry[]> =>
     inApp ? invoke("snapshot_list", { nodeId: nodeId ?? null }) : demo.snapshots(),
   loadSnapshot: (file: string): Promise<{ label: string; state: RadioState }> =>

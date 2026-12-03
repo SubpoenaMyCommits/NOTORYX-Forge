@@ -53,7 +53,51 @@ fn err(e: anyhow::Error) -> String {
 }
 
 fn session(f: &Forge, id: &str) -> R<Arc<Mutex<Session>>> {
+    let id = remote_of(id).map_or(id, |(local, _)| local);
     f.sessions.lock().unwrap().get(id).cloned().ok_or_else(|| "That radio isn't connected any more".to_string())
+}
+
+/// Radios reached over the mesh have ids like "!1a2b3c4d via /dev/cu.usbmodem1101":
+/// the remote node, then the id of the radio on the cable that reaches it.
+const VIA: &str = " via ";
+fn remote_of(id: &str) -> Option<(&str, u32)> {
+    let (node, local) = id.split_once(VIA)?;
+    let n = u32::from_str_radix(node.trim().trim_start_matches('!'), 16).ok()?;
+    Some((local, n))
+}
+
+/// Parse a node id the way people type it: "!1a2b3c4d", "1a2b3c4d" or a decimal node number.
+fn parse_node(text: &str) -> R<u32> {
+    let t = text.trim();
+    let hex = t.trim_start_matches('!');
+    let bad = || format!("\"{t}\" isn't a node id. It looks like !1a2b3c4d.");
+    if t.starts_with('!') || (hex.len() == 8 && hex.chars().all(|c| c.is_ascii_hexdigit())) {
+        return u32::from_str_radix(hex, 16).map_err(|_| bad());
+    }
+    t.parse::<u32>().map_err(|_| bad())
+}
+
+/// Read another radio over the mesh through the radio on the cable (`via`).
+#[tauri::command]
+async fn remote_open(app: AppHandle, forge: State<'_, Forge>, via: String, node: String) -> R<Connected> {
+    let dest = parse_node(&node)?;
+    let s = session(&forge, &via)?;
+    let id = format!("!{dest:08x}{VIA}{via}");
+    let log = logger(&app, &id);
+    let dir = data_dir(&app)?;
+    let state = blocking(move || {
+        let st = s.lock().unwrap().remote_read(dest, &log)?;
+        snapshots::save(&dir, &st, "Read over the mesh")?;
+        Ok(st)
+    })
+    .await?;
+    Ok(Connected { id, state })
+}
+
+/// This radio's public key, for other radios' admin key lists.
+#[tauri::command]
+fn public_key(forge: State<'_, Forge>, id: String) -> R<Option<String>> {
+    Ok(session(&forge, &id)?.lock().unwrap().public_key())
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> R<T> {
@@ -117,9 +161,13 @@ async fn read(app: AppHandle, forge: State<'_, Forge>, id: String) -> R<RadioSta
     let s = session(&forge, &id)?;
     let log = logger(&app, &id);
     let dir = data_dir(&app)?;
+    let remote = remote_of(&id).map(|(_, n)| n);
     blocking(move || {
-        let st = s.lock().unwrap().read(&log)?;
-        snapshots::save(&dir, &st, "Read again")?;
+        let st = match remote {
+            Some(n) => s.lock().unwrap().remote_read(n, &log)?,
+            None => s.lock().unwrap().read(&log)?,
+        };
+        snapshots::save(&dir, &st, if remote.is_some() { "Read over the mesh" } else { "Read again" })?;
         Ok(st)
     })
     .await
@@ -127,7 +175,13 @@ async fn read(app: AppHandle, forge: State<'_, Forge>, id: String) -> R<RadioSta
 
 #[tauri::command]
 fn changes(forge: State<'_, Forge>, id: String, plan: Plan) -> R<Vec<Change>> {
-    session(&forge, &id)?.lock().unwrap().changes(&plan).map_err(err)
+    let s = session(&forge, &id)?;
+    let s = s.lock().unwrap();
+    match remote_of(&id) {
+        Some((_, n)) => s.remote_changes(n, &plan),
+        None => s.changes(&plan),
+    }
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -135,8 +189,12 @@ async fn write(app: AppHandle, forge: State<'_, Forge>, id: String, plan: Plan) 
     let s = session(&forge, &id)?;
     let log = logger(&app, &id);
     let dir = data_dir(&app)?;
+    let remote = remote_of(&id).map(|(_, n)| n);
     blocking(move || {
-        let r = s.lock().unwrap().write(&plan, &log)?;
+        let r = match remote {
+            Some(n) => s.lock().unwrap().remote_write(n, &plan, &log)?,
+            None => s.lock().unwrap().write(&plan, &log)?,
+        };
         if let Some(after) = &r.after {
             snapshots::save(&dir, after, "After edit")?;
         }
@@ -147,6 +205,9 @@ async fn write(app: AppHandle, forge: State<'_, Forge>, id: String, plan: Plan) 
 
 #[tauri::command]
 fn disconnect(forge: State<'_, Forge>, id: String) {
+    if remote_of(&id).is_some() {
+        return; // nothing to close: the radio on the cable stays open
+    }
     if let Some(s) = forge.sessions.lock().unwrap().remove(&id) {
         if let Ok(mut s) = s.try_lock() {
             s.close();
@@ -570,6 +631,8 @@ pub fn run() {
             channel_url,
             parse_channel_url,
             export_load,
+            remote_open,
+            public_key,
             firmware_packs,
             firmware_import,
             uf2_drives,
@@ -592,4 +655,19 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running NOTORYX Forge");
+}
+
+#[cfg(test)]
+mod remote_id_tests {
+    use super::*;
+
+    #[test]
+    fn remote_ids_and_node_ids_parse() {
+        assert_eq!(remote_of("!1a2b3c4d via /dev/cu.usbmodem1101"), Some(("/dev/cu.usbmodem1101", 0x1a2b3c4d)));
+        assert_eq!(remote_of("/dev/cu.usbmodem1101"), None);
+        assert_eq!(parse_node("!1a2b3c4d"), Ok(0x1a2b3c4d));
+        assert_eq!(parse_node("1A2B3C4D"), Ok(0x1a2b3c4d));
+        assert_eq!(parse_node("439041101"), Ok(439041101));
+        assert!(parse_node("hill").is_err());
+    }
 }

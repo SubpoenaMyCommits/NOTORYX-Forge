@@ -33,6 +33,10 @@ pub struct RadioState {
     pub config: BTreeMap<String, Value>,
     pub module_config: BTreeMap<String, Value>,
     pub channels: Vec<Value>,
+    /// Set when this radio was read over the mesh, through the radio on the
+    /// cable (its node id), instead of directly.
+    #[serde(default)]
+    pub via: Option<String>,
 }
 
 /// The original messages, kept so a write can carry over fields Forge doesn't know.
@@ -78,6 +82,8 @@ pub struct Session {
     link: Option<Link>,
     pub state: Option<RadioState>,
     raw: Raw,
+    /// Radios read over the mesh through this one, by node number.
+    remotes: BTreeMap<u32, Remote>,
     /// True once the radio has sent at least one Meshtastic frame. Until then we
     /// don't know what's on the port, so we send it nothing more than the wake-up.
     spoke_meshtastic: bool,
@@ -116,7 +122,7 @@ pub fn not_meshtastic_msg(port: &str, heard_text: bool) -> String {
 
 impl Session {
     pub fn new(target: Target) -> Self {
-        Session { target, link: None, state: None, raw: Raw::default(), spoke_meshtastic: false }
+        Session { target, link: None, state: None, raw: Raw::default(), remotes: BTreeMap::new(), spoke_meshtastic: false }
     }
 
     fn link(&mut self) -> Result<&mut Link> {
@@ -299,44 +305,7 @@ impl Session {
             bail!("Nothing to write: the plan matches the radio");
         }
         let my = before.node_num;
-        let raw = self.raw.clone();
-        let mut msgs: Vec<(String, &str, PValue)> = Vec::new();
-
-        if let Some(owner) = &plan.owner {
-            if Some(owner) != Some(&before.owner) {
-                // Without the radio's own owner record, a write would drop fields such
-                // as its public key. Refuse rather than guess.
-                let orig = raw.owner.clone().ok_or_else(|| {
-                    anyhow!("The radio didn't send its owner details (name and keys) in the last read, so they can't be changed safely. Press Read again, then try once more.")
-                })?;
-                msgs.push(("owner".into(), "set_owner", PValue::Message(rebuild(&orig, owner)?)));
-            }
-        }
-        for ch in &plan.channels {
-            let idx = ch.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let orig = raw.channels.get(&idx).cloned().unwrap_or_else(|| proto::new("Channel"));
-            if before.channels.get(idx as usize) != Some(ch) {
-                msgs.push((format!("channel {idx}"), "set_channel", PValue::Message(rebuild(&orig, ch)?)));
-            }
-        }
-        for (name, v) in &plan.config {
-            if READ_ONLY_SECTIONS.contains(&name.as_str()) || before.config.get(name) == Some(v) {
-                continue;
-            }
-            let orig = raw.config.get(name).cloned().ok_or_else(|| anyhow!("The radio has no {name} settings"))?;
-            let mut wrap = proto::new("Config");
-            set_msg(&mut wrap, name, rebuild(&orig, v)?)?;
-            msgs.push((format!("config {name}"), "set_config", PValue::Message(wrap)));
-        }
-        for (name, v) in &plan.module_config {
-            if before.module_config.get(name) == Some(v) {
-                continue;
-            }
-            let orig = raw.module_config.get(name).cloned().ok_or_else(|| anyhow!("The radio has no {name} module"))?;
-            let mut wrap = proto::new("ModuleConfig");
-            set_msg(&mut wrap, name, rebuild(&orig, v)?)?;
-            msgs.push((format!("module {name}"), "set_module_config", PValue::Message(wrap)));
-        }
+        let msgs = plan_messages(&before, &self.raw, plan)?;
 
         log("write", &format!("Begin edit · {} change(s) in {} message(s)", changes.len(), msgs.len()));
         let mut acked = 0;
@@ -451,6 +420,314 @@ impl Session {
         log("warn", &format!("No acknowledgement for {field}; the read-back will tell"));
         Ok(false)
     }
+}
+
+/// A radio read over the mesh: what it reported, its original messages, and
+/// the session key it handed out (needed for every change sent to it).
+#[derive(Clone)]
+struct Remote {
+    state: RadioState,
+    raw: Raw,
+    passkey: Vec<u8>,
+}
+
+/// What came back for one remote admin request.
+enum Reply {
+    Admin(DynamicMessage),
+    Ack,
+    Refused(String),
+}
+
+/// How long one request over the mesh may take, and how often it's tried.
+const REMOTE_WAIT: Duration = Duration::from_secs(30);
+const REMOTE_TRIES: u32 = 2;
+
+/// A Routing error, in words someone setting up radios can act on.
+fn routing_error(code: u32, dest: u32) -> String {
+    let who = format!("!{dest:08x}");
+    match code {
+        1 | 3 | 5 | 8 => format!("{who} didn't answer. It may be out of range, switched off, or not heard yet: try again, or from a radio closer to it."),
+        9 => "This radio has used its legal share of airtime for now (duty-cycle limit). Wait a few minutes, then try again.".into(),
+        33 | 37 => format!("{who} refused: its Security settings don't list this radio as an admin. On {who}, add this radio's public key under Security > Admin keys (once, by cable), then try again."),
+        34 | 35 | 39 => format!("{who} and this radio don't know each other's public keys yet. Wait until they've heard each other's node info, then try again."),
+        36 => format!("{who} says the admin session expired. Read it again."),
+        38 => format!("{who} is limiting how fast it answers. Wait a minute, then try again."),
+        n => format!("{who} answered with routing error {n}."),
+    }
+}
+
+impl Session {
+    /// Make sure the link is open and the radio has been told we're a client.
+    fn ready(&mut self, log: Log) -> Result<u32> {
+        if self.link.is_none() || self.state.is_none() {
+            self.read(log)?;
+        }
+        Ok(self.state.as_ref().map(|s| s.node_num).unwrap_or(0))
+    }
+
+    /// Send one admin message to another radio over the mesh, encrypted to its
+    /// public key, and wait for its answer (or its acknowledgement).
+    fn ask_remote(&mut self, dest: u32, mut admin: DynamicMessage, want_reply: bool, passkey: &[u8], log: Log) -> Result<Reply> {
+        if !passkey.is_empty() {
+            admin.set_field_by_name("session_passkey", PValue::Bytes(passkey.to_vec().into()));
+        }
+        let mut last = String::new();
+        for attempt in 1..=REMOTE_TRIES {
+            let id: u32 = rand::random::<u32>() | 1;
+            let mut data = proto::new("Data");
+            data.set_field_by_name("portnum", PValue::EnumNumber(PORT_ADMIN));
+            data.set_field_by_name("payload", PValue::Bytes(admin.encode_to_vec().into()));
+            if want_reply {
+                data.set_field_by_name("want_response", PValue::Bool(true));
+            }
+            let mut pkt = proto::new("MeshPacket");
+            pkt.set_field_by_name("to", PValue::U32(dest));
+            pkt.set_field_by_name("id", PValue::U32(id));
+            pkt.set_field_by_name("want_ack", PValue::Bool(true));
+            pkt.set_field_by_name("pki_encrypted", PValue::Bool(true));
+            pkt.set_field_by_name("decoded", PValue::Message(data));
+            let mut tr = proto::new("ToRadio");
+            tr.set_field_by_name("packet", PValue::Message(pkt));
+            let link = self.link()?;
+            link.send(&tr.encode_to_vec())?;
+            let until = Instant::now() + REMOTE_WAIT;
+            let mut acked = false;
+            while Instant::now() < until {
+                let Some(chunk) = link.next(Duration::from_millis(250))? else { continue };
+                let f = match chunk {
+                    Chunk::Frame(f) => f,
+                    Chunk::Text(t) => {
+                        log("radio", &t);
+                        continue;
+                    }
+                };
+                let Ok(fr) = proto::decode("FromRadio", &f) else { continue };
+                let Some(p) = get_msg(&fr, "packet") else { continue };
+                let Some(d) = get_msg(&p, "decoded") else { continue };
+                if get_u32(&d, "request_id") != Some(id) {
+                    continue;
+                }
+                let payload = match d.get_field_by_name("payload").map(|v| v.into_owned()) {
+                    Some(PValue::Bytes(b)) => b.to_vec(),
+                    _ => Vec::new(),
+                };
+                match get_u32(&d, "portnum").map(|n| n as i32) {
+                    Some(PORT_ADMIN) => {
+                        let m = proto::decode("AdminMessage", &payload)?;
+                        return Ok(Reply::Admin(m));
+                    }
+                    Some(PORT_ROUTING) => {
+                        let r = proto::decode("Routing", &payload)?;
+                        let code = get_u32(&r, "error_reason").unwrap_or(0);
+                        if code != 0 {
+                            // No route or no answer yet: worth another try.
+                            last = routing_error(code, dest);
+                            if matches!(code, 1 | 3 | 5 | 8) {
+                                break;
+                            }
+                            return Ok(Reply::Refused(last));
+                        }
+                        // The local radio acks once the packet is sent; the remote's
+                        // own ack comes from it. Either way, a write is through.
+                        acked = true;
+                        if !want_reply && get_u32(&p, "from") == Some(dest) {
+                            return Ok(Reply::Ack);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if acked && !want_reply {
+                return Ok(Reply::Ack);
+            }
+            if attempt < REMOTE_TRIES {
+                log("remote", "No answer yet; asking again");
+            }
+        }
+        bail!(if last.is_empty() { routing_error(8, dest) } else { last })
+    }
+
+    /// Ask for one part of a remote radio's settings. None when it doesn't have that part.
+    fn remote_get(&mut self, dest: u32, field: &str, value: PValue, answer: &str, passkey: &mut Vec<u8>, log: Log) -> Result<Option<DynamicMessage>> {
+        let mut admin = proto::new("AdminMessage");
+        admin.try_set_field_by_name(field, value).map_err(|e| anyhow!("admin {field}: {e}"))?;
+        match self.ask_remote(dest, admin, true, passkey, log)? {
+            Reply::Admin(m) => {
+                if let Some(PValue::Bytes(b)) = m.get_field_by_name("session_passkey").map(|v| v.into_owned()) {
+                    if !b.is_empty() {
+                        *passkey = b.to_vec();
+                    }
+                }
+                Ok(get_msg(&m, answer))
+            }
+            Reply::Refused(why) => bail!(why),
+            Reply::Ack => Ok(None),
+        }
+    }
+
+    /// Read another radio's settings over the mesh, through the radio on the cable.
+    /// That radio must list this one's public key among its admin keys.
+    pub fn remote_read(&mut self, dest: u32, log: Log) -> Result<RadioState> {
+        let my = self.ready(log)?;
+        if dest == my {
+            bail!("That's the radio on the cable. Its settings are already open.");
+        }
+        let who = format!("!{dest:08x}");
+        let begun = Instant::now();
+        log("remote", &format!("Asking {who} for its settings over the mesh. Each part is a round trip on the air, so this takes a minute or two."));
+        let mut passkey: Vec<u8> = self.remotes.get(&dest).map(|r| r.passkey.clone()).unwrap_or_default();
+        let mut st = RadioState { node_num: dest, node_id: who.clone(), target: Some(self.target.clone()), via: self.state.as_ref().map(|s| s.node_id.clone()), ..Default::default() };
+        let mut raw = Raw::default();
+
+        let owner = self
+            .remote_get(dest, "get_owner_request", PValue::Bool(true), "get_owner_response", &mut passkey, log)?
+            .ok_or_else(|| anyhow!("{who} didn't send its owner details"))?;
+        st.owner = to_json(&owner);
+        raw.owner = Some(owner);
+        log("remote", &format!("{who}: owner {}", st.owner.get("long_name").and_then(Value::as_str).unwrap_or("?")));
+        if let Ok(Some(m)) = self.remote_get(dest, "get_device_metadata_request", PValue::Bool(true), "get_device_metadata_response", &mut passkey, log) {
+            st.metadata = to_json(&m);
+        }
+        let pool = proto::pool();
+        let kinds = |name: &str| -> Vec<(String, i32)> {
+            pool.get_enum_by_name(name).map(|e| e.values().map(|v| (v.name().to_string(), v.number())).collect()).unwrap_or_default()
+        };
+        for (name, n) in kinds("meshtastic.AdminMessage.ConfigType") {
+            if name.starts_with("SESSIONKEY") || name.starts_with("DEVICEUI") {
+                continue;
+            }
+            if let Some(cfg) = self.remote_get(dest, "get_config_request", PValue::EnumNumber(n), "get_config_response", &mut passkey, log)? {
+                if let Some((sec, inner)) = oneof_inner(&cfg) {
+                    log("remote", &format!("{who}: {sec} settings"));
+                    st.config.insert(sec.clone(), to_json(&inner));
+                    raw.config.insert(sec, inner);
+                }
+            }
+        }
+        for (_, n) in kinds("meshtastic.AdminMessage.ModuleConfigType") {
+            if let Some(cfg) = self.remote_get(dest, "get_module_config_request", PValue::EnumNumber(n), "get_module_config_response", &mut passkey, log)? {
+                if let Some((sec, inner)) = oneof_inner(&cfg) {
+                    log("remote", &format!("{who}: {sec} module"));
+                    st.module_config.insert(sec.clone(), to_json(&inner));
+                    raw.module_config.insert(sec, inner);
+                }
+            }
+        }
+        for idx in 0u32..8 {
+            if let Some(ch) = self.remote_get(dest, "get_channel_request", PValue::U32(idx + 1), "get_channel_response", &mut passkey, log)? {
+                raw.channels.insert(get_u32(&ch, "index").unwrap_or(idx), ch);
+            }
+        }
+        st.channels = raw.channels.values().map(to_json).collect();
+        st.read_at = chrono::Local::now().to_rfc3339();
+        log("remote", &format!("{who}: {} sections, {} channel slots — {:.0} s", st.config.len() + st.module_config.len(), st.channels.len(), begun.elapsed().as_secs_f32()));
+        self.remotes.insert(dest, Remote { state: st.clone(), raw, passkey });
+        Ok(st)
+    }
+
+    /// Write a plan to a radio over the mesh in one edit transaction, then read
+    /// it back over the mesh and compare.
+    pub fn remote_write(&mut self, dest: u32, plan: &Plan, log: Log) -> Result<WriteResult> {
+        self.ready(log)?;
+        let who = format!("!{dest:08x}");
+        let Remote { state: before, raw, passkey } = self.remotes.get(&dest).cloned().ok_or_else(|| anyhow!("Read {who} over the mesh first"))?;
+        let changes = plan_changes(&before, plan);
+        if changes.is_empty() {
+            bail!("Nothing to write: the plan matches the radio");
+        }
+        let msgs = plan_messages(&before, &raw, plan)?;
+        log("remote", &format!("Writing {} change(s) to {who} over the mesh in {} message(s)", changes.len(), msgs.len()));
+        let mut acked = 0;
+        let send = |s: &mut Session, field: &str, v: PValue| -> Result<bool> {
+            let mut admin = proto::new("AdminMessage");
+            admin.try_set_field_by_name(field, v).map_err(|e| anyhow!("admin {field}: {e}"))?;
+            match s.ask_remote(dest, admin, false, &passkey, log)? {
+                Reply::Refused(why) => bail!(why),
+                _ => Ok(true),
+            }
+        };
+        if send(self, "begin_edit_settings", PValue::Bool(true))? {
+            acked += 1;
+        }
+        for (label, field, value) in msgs.iter() {
+            if send(self, field, value.clone())? {
+                acked += 1;
+            }
+            log("remote", &format!("Sent {label} to {who}"));
+        }
+        if send(self, "commit_edit_settings", PValue::Bool(true))? {
+            acked += 1;
+        }
+        log("remote", &format!("Committed. {who} may restart to apply the changes; reading it back over the mesh."));
+        std::thread::sleep(Duration::from_secs(8));
+        let mut after = None;
+        let mut last = None;
+        for _ in 0..3 {
+            match self.remote_read(dest, log) {
+                Ok(st) => { after = Some(st); break; }
+                Err(e) => { last = Some(e); std::thread::sleep(Duration::from_secs(10)); }
+            }
+        }
+        let after = after.ok_or_else(|| last.unwrap_or_else(|| anyhow!("timed out")).context(format!("{who} didn't answer after the write; read it again in a minute")))?;
+        let mismatches = verify(plan, &after);
+        let verified = mismatches.is_empty();
+        log(if verified { "verify" } else { "warn" }, &if verified { format!("Read {who} back: {} of {} changes match", changes.len(), changes.len()) } else { format!("{who}: {} change(s) didn't stick", mismatches.len()) });
+        Ok(WriteResult { written: msgs.len(), acked, verified, mismatches, after: Some(after) })
+    }
+
+    /// Every field the plan changes on a radio read over the mesh.
+    pub fn remote_changes(&self, dest: u32, plan: &Plan) -> Result<Vec<Change>> {
+        let r = self.remotes.get(&dest).ok_or_else(|| anyhow!("Read !{dest:08x} over the mesh first"))?;
+        Ok(plan_changes(&r.state, plan))
+    }
+
+    /// The radio's own public key, which other radios add as an admin key.
+    pub fn public_key(&self) -> Option<String> {
+        self.state.as_ref().and_then(|s| s.config.get("security")).and_then(|v| v.get("public_key")).and_then(Value::as_str).map(str::to_string)
+    }
+}
+
+/// The admin messages that make a radio match `plan`, one per changed part,
+/// each rebuilt over the radio's own message so unknown fields survive.
+fn plan_messages(before: &RadioState, raw: &Raw, plan: &Plan) -> Result<Vec<(String, &'static str, PValue)>> {
+    let mut msgs: Vec<(String, &'static str, PValue)> = Vec::new();
+
+    if let Some(owner) = &plan.owner {
+        if Some(owner) != Some(&before.owner) {
+            // Without the radio's own owner record, a write would drop fields such
+            // as its public key. Refuse rather than guess.
+            let orig = raw.owner.clone().ok_or_else(|| {
+                anyhow!("The radio didn't send its owner details (name and keys) in the last read, so they can't be changed safely. Press Read again, then try once more.")
+            })?;
+            msgs.push(("owner".into(), "set_owner", PValue::Message(rebuild(&orig, owner)?)));
+        }
+    }
+    for ch in &plan.channels {
+        let idx = ch.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let orig = raw.channels.get(&idx).cloned().unwrap_or_else(|| proto::new("Channel"));
+        if before.channels.get(idx as usize) != Some(ch) {
+            msgs.push((format!("channel {idx}"), "set_channel", PValue::Message(rebuild(&orig, ch)?)));
+        }
+    }
+    for (name, v) in &plan.config {
+        if READ_ONLY_SECTIONS.contains(&name.as_str()) || before.config.get(name) == Some(v) {
+            continue;
+        }
+        let orig = raw.config.get(name).cloned().ok_or_else(|| anyhow!("The radio has no {name} settings"))?;
+        let mut wrap = proto::new("Config");
+        set_msg(&mut wrap, name, rebuild(&orig, v)?)?;
+        msgs.push((format!("config {name}"), "set_config", PValue::Message(wrap)));
+    }
+    for (name, v) in &plan.module_config {
+        if before.module_config.get(name) == Some(v) {
+            continue;
+        }
+        let orig = raw.module_config.get(name).cloned().ok_or_else(|| anyhow!("The radio has no {name} module"))?;
+        let mut wrap = proto::new("ModuleConfig");
+        set_msg(&mut wrap, name, rebuild(&orig, v)?)?;
+        msgs.push((format!("module {name}"), "set_module_config", PValue::Message(wrap)));
+    }
+    Ok(msgs)
 }
 
 /// The oneof field set in a FromRadio (my_info, config, channel...).

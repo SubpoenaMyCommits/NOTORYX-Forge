@@ -17,6 +17,8 @@ export interface RadioState {
   node_num: number;
   node_id: string;
   target?: Target | null;
+  /** Set when this radio was read over the mesh: the node id of the radio on the cable. */
+  via?: string | null;
   read_at: string;
   my_info: Obj;
   metadata: Obj;
