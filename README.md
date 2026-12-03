@@ -6,7 +6,7 @@ Offline radio programmer and firmware flasher for **Meshtastic** and **MeshCore*
 
 Plug a radio in over USB (or reach it over Wi-Fi) and read, edit and write every setting with no internet, no account and no cloud. Each change is listed for review before anything is written, and the radio is read back afterwards to prove it kept the new settings.
 
-Downloads: https://github.com/TheLogsAreScreaming/NOTORYX-Forge-Releases
+Downloads: https://gitlab.com/notoryx1/notoryx-forge-releases
 
 <p align="center"><img src="docs/screenshots/02-program.png" alt="Editing a Meshtastic radio: changed fields show their old values" width="900"></p>
 

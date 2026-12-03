@@ -1,0 +1,173 @@
+# NOTORYX Forge – GitLab CI/CD
+#
+# Forge is a Tauri desktop app. Free GitLab CI runners are Linux x86-64 only.
+#
+# macOS and Windows builds require paid GitLab SaaS runners or self-hosted
+# runners on each platform. Add runner tags to the macos-build and
+# windows-build jobs below once a runner is available.
+#
+# CI/CD variables — set at notoryx1 group level (Settings → CI/CD → Variables):
+#
+#   RELEASES_TOKEN           GitLab PAT with 'api' scope (writes to -releases repo)
+#   GITHUB_FIRMWARE_TOKEN    GitHub PAT for firmware-pack downloads (optional;
+#                            prevents rate-limiting in tools/build_firmware_pack.py)
+
+stages:
+  - check
+  - build
+  - publish
+
+variables:
+  APP_NAME: "NOTORYX-Forge"
+  RELEASES_PROJECT: "notoryx1/notoryx-forge-releases"
+
+check:
+  stage: check
+  image: node:22-slim
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  cache:
+    key: "npm-$CI_PROJECT_PATH_SLUG"
+    paths:
+      - node_modules/
+  script:
+    - npm ci
+    - npx tsc --noEmit
+
+firmware-pack:
+  stage: build
+  image: python:3.12-slim
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^release\//' 
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+  script:
+    - apt-get update -qq && apt-get install -y -qq git
+    - |
+      if [ -n "$GITHUB_FIRMWARE_TOKEN" ]; then
+        export GITHUB_TOKEN="$GITHUB_FIRMWARE_TOKEN"
+      fi
+    - python3 -I tools/build_firmware_pack.py --out firmware-pack --zip NOTORYX-Forge-firmware-pack.zip
+    - sha256sum NOTORYX-Forge-firmware-pack.zip > NOTORYX-Forge-firmware-pack.zip.sha256
+    - |
+      VERSION=$(grep '"version"' src-tauri/tauri.conf.json | head -1 | sed 's/.*"version": *"\([^"]*\)".*/\1/')
+      echo "VERSION=$VERSION" > build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+    paths:
+      - NOTORYX-Forge-firmware-pack.zip
+      - NOTORYX-Forge-firmware-pack.zip.sha256
+    expire_in: 90 days
+
+linux-build:
+  stage: build
+  image: ubuntu:22.04
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^release\//' 
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+  needs:
+    - job: firmware-pack
+      artifacts: true
+  cache:
+    key: "npm-$CI_PROJECT_PATH_SLUG"
+    paths:
+      - node_modules/
+    policy: pull
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq curl nodejs npm libwebkit2gtk-4.1-dev
+        libappindicator3-dev librsvg2-dev patchelf libudev-dev
+        libdbus-1-dev pkg-config xdg-utils python3
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - source "$HOME/.cargo/env"
+  script:
+    - npm ci
+    - python3 -c "import zipfile; zipfile.ZipFile('NOTORYX-Forge-firmware-pack.zip').extractall('src-tauri')"
+    - ls src-tauri/firmware | head
+    - npx tauri build --bundles deb,appimage
+        --config '{"bundle":{"resources":{"firmware/":"firmware/"}}}'
+    - mkdir -p dist
+    - find src-tauri/target -path '*/bundle/*' \( -name '*.deb' -o -name '*.AppImage' \) -exec cp {} dist/ \;
+    - ls -la dist/
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 90 days
+
+# macOS universal build — requires a macOS runner (paid GitLab SaaS or self-hosted).
+# Uncomment and add a runner tag once one is available:
+#
+# macos-build:
+#   stage: build
+#   tags: [macos]
+#   rules:
+#     - if: '$CI_COMMIT_BRANCH =~ /^release\//' 
+#   needs:
+#     - job: firmware-pack
+#       artifacts: true
+#   script:
+#     - npm ci
+#     - python3 -c "import zipfile; zipfile.ZipFile('NOTORYX-Forge-firmware-pack.zip').extractall('src-tauri')"
+#     - npx tauri build --target universal-apple-darwin --bundles app,dmg
+#         --config '{"bundle":{"resources":{"firmware/":"firmware/"}}}'
+#     - mkdir -p dist
+#     - find src-tauri/target -path '*/bundle/*' -name '*.dmg' -exec cp {} dist/ \;
+
+publish-release:
+  stage: publish
+  image: alpine:latest
+  needs:
+    - job: firmware-pack
+      artifacts: true
+    - job: linux-build
+      artifacts: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^release\//' 
+  script:
+    - apk add --no-cache curl python3 jq
+    - |
+      ENCODED=$(python3 -c "import urllib.parse; print(urllib.parse.quote('${RELEASES_PROJECT}', safe=''))")
+      API="${CI_API_V4_URL}/projects/${ENCODED}"
+      RELEASE_TAG="v${VERSION}"
+
+      for f in NOTORYX-Forge-firmware-pack.zip NOTORYX-Forge-firmware-pack.zip.sha256; do
+        curl --fail \
+          --header "PRIVATE-TOKEN: ${RELEASES_TOKEN}" \
+          --upload-file "$f" \
+          "${API}/packages/generic/${APP_NAME}/${VERSION}/$f"
+      done
+
+      for f in dist/*; do
+        fname=$(basename "$f")
+        curl --fail \
+          --header "PRIVATE-TOKEN: ${RELEASES_TOKEN}" \
+          --upload-file "$f" \
+          "${API}/packages/generic/${APP_NAME}/${VERSION}/${fname}"
+      done
+
+      LINKS=$(for f in dist/* NOTORYX-Forge-firmware-pack.zip; do
+        fname=$(basename "$f")
+        jq -n --arg n "$fname" --arg u "${API}/packages/generic/${APP_NAME}/${VERSION}/${fname}" \
+          '{name: $n, url: $u, link_type: "package"}'
+      done | jq -s '.')
+
+      jq -n \
+        --arg name "${APP_NAME} ${VERSION}" \
+        --arg tag  "${RELEASE_TAG}" \
+        --argjson links "$LINKS" \
+        '{
+          name: $name,
+          tag_name: $tag,
+          description: ("## " + $name + "\n\nLinux installers + firmware pack."),
+          assets: {links: $links}
+        }' | \
+        curl --fail \
+          --header "PRIVATE-TOKEN: ${RELEASES_TOKEN}" \
+          --header "Content-Type: application/json" \
+          --data @- \
+          "${API}/releases"
+
+      echo "Published ${RELEASE_TAG} to ${RELEASES_PROJECT}"

@@ -1,7 +1,16 @@
 name: Release build
-# Builds installers for every platform. Publishing to NOTORYX-Forge-Releases is
-# done by hand from these artifacts after they've been checked.
+# Builds installers for every platform (Mac, Windows, Linux, Raspberry Pi).
+# This runs on the GitHub build mirror, because GitLab's free plan has no Mac
+# or Windows runners. GitLab (gitlab.com/notoryx1/notoryx-forge) is the real
+# home of the code.
+#
+# Pushing a tag like v0.1.0-test.8 builds everything and publishes the
+# installers as a release here; the "import-release" job in
+# gitlab.com/notoryx1/notoryx-forge-releases then copies them to GitLab.
+# Running it by hand from the Actions tab only builds (artifacts, no release).
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       with_firmware:
@@ -9,7 +18,7 @@ on:
         type: boolean
         default: true
 permissions:
-  contents: read
+  contents: write
 jobs:
   firmware:
     runs-on: ubuntu-22.04
@@ -66,10 +75,10 @@ jobs:
           key: ${{ matrix.name }}
       - run: npm ci
       - name: Unpack the firmware pack into the app
-        if: inputs.with_firmware
+        if: inputs.with_firmware != false
         uses: actions/download-artifact@v4
         with: { name: firmware-pack, path: pack }
-      - if: inputs.with_firmware
+      - if: inputs.with_firmware != false
         shell: bash
         run: |
           python3 -c "import zipfile; zipfile.ZipFile('pack/NOTORYX-Forge-firmware-pack.zip').extractall('src-tauri')"
@@ -135,3 +144,39 @@ jobs:
           path: out/*
           retention-days: 5
           compression-level: 0
+
+  publish:
+    # Tags only: name every installer NOTORYX-Forge_<version>_<platform>, add
+    # SHA256SUMS, and publish them as a prerelease on this repo.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [firmware, app]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dl }
+      - name: Name and checksum the files
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          ver="${tag#v}"
+          mkdir -p rel
+          find dl -type f ! -name '*.sha256' | while read -r f; do
+            base="$(basename "$f")"
+            case "$base" in
+              NOTORYX-Forge-macos-universal.app.zip) new="NOTORYX-Forge_${ver}_universal.app.zip" ;;
+              NOTORYX-Forge-firmware-pack.zip) new="$base" ;;
+              *) new="$(echo "$base" | sed 's/^NOTORYX Forge_/NOTORYX-Forge_/')" ;;
+            esac
+            cp "$f" "rel/$new"
+          done
+          (cd rel && sha256sum NOTORYX-Forge* > SHA256SUMS && cat SHA256SUMS && ls -la)
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          notes="docs/release-notes/${GITHUB_REF_NAME}.md"
+          if [ -f "$notes" ]; then arg=(--notes-file "$notes"); else arg=(--notes "NOTORYX Forge ${GITHUB_REF_NAME}"); fi
+          gh release create "$GITHUB_REF_NAME" rel/* --prerelease --title "NOTORYX Forge ${GITHUB_REF_NAME#v}" "${arg[@]}"

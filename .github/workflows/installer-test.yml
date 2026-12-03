@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag on NOTORYX-Forge-Releases
+        description: Release tag on this repo (the build mirror)
         required: true
         default: v0.1.0-test.4
   pull_request:
@@ -18,8 +18,8 @@ permissions:
   contents: read
 
 env:
-  TAG: ${{ inputs.tag || 'v0.1.0-test.4' }}
-  RELEASES: TheLogsAreScreaming/NOTORYX-Forge-Releases
+  TAG: ${{ inputs.tag || 'v0.1.0-test.8' }}
+  RELEASES: ${{ github.repository }}
   GH_TOKEN: ${{ github.token }}
 
 jobs:

@@ -2,8 +2,8 @@
 //!
 //! Forge never needs the internet to program or flash a radio. When it is
 //! online it can look for a newer firmware pack: a daily job on the releases
-//! repo builds one whenever Meshtastic or MeshCore publish new firmware, and
-//! describes it in `latest.json`. Forge downloads that one zip, checks its
+//! project (GitLab) builds one whenever Meshtastic or MeshCore publish new
+//! firmware, and describes it in `latest.json`. Forge downloads that one zip, checks its
 //! size and SHA-256 against `latest.json`, then imports it like a pack from a
 //! USB stick (which checks every file inside again).
 
@@ -18,10 +18,11 @@ use sha2::{Digest, Sha256};
 
 use crate::firmware;
 
-/// Where Forge looks for the newest pack.
-pub const LATEST_URL: &str = "https://raw.githubusercontent.com/TheLogsAreScreaming/NOTORYX-Forge-Releases/main/firmware/latest.json";
-/// Packs are only ever downloaded from the releases repo.
-const DOWNLOAD_PREFIX: &str = "https://github.com/TheLogsAreScreaming/NOTORYX-Forge-Releases/releases/download/";
+/// Where Forge looks for the newest pack: a generic package in the public
+/// releases project on GitLab (notoryx1/notoryx-forge-releases).
+pub const LATEST_URL: &str = "https://gitlab.com/api/v4/projects/89744506/packages/generic/firmware/latest/latest.json";
+/// Packs are only ever downloaded from that project's firmware-pack packages.
+const DOWNLOAD_PREFIX: &str = "https://gitlab.com/api/v4/projects/89744506/packages/generic/firmware-pack/";
 /// A pack is a few hundred MB; refuse anything absurd.
 const MAX_PACK: u64 = 3 << 30;
 
@@ -170,7 +171,7 @@ mod tests {
             pack_id: "meshtastic-2.7.26-meshcore-1.18.0".into(),
             created: "2026-11-23T00:00:00+00:00".into(),
             systems: vec![],
-            url: format!("{DOWNLOAD_PREFIX}firmware-x/NOTORYX-Forge-firmware-pack.zip"),
+            url: format!("{DOWNLOAD_PREFIX}meshtastic-2.7.26-meshcore-1.18.0/NOTORYX-Forge-firmware-pack.zip"),
             size: 590_000_000,
             sha256: "a".repeat(64),
         }
@@ -185,6 +186,9 @@ mod tests {
     fn refuses_packs_from_anywhere_else() {
         let mut l = good();
         l.url = "https://example.com/NOTORYX-Forge-firmware-pack.zip".into();
+        assert!(validate(&l).is_err());
+        // The old GitHub releases page is gone; packs never come from there now.
+        l.url = "https://github.com/TheLogsAreScreaming/NOTORYX-Forge-Releases/releases/download/x/NOTORYX-Forge-firmware-pack.zip".into();
         assert!(validate(&l).is_err());
         let mut l = good();
         l.url = format!("{DOWNLOAD_PREFIX}../../evil/x.zip");

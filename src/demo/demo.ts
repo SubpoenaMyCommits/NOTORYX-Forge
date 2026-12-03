@@ -231,7 +231,7 @@ export const firmwareLatest = async (): Promise<Latest> => {
   return {
     format: 1, pack_id: "meshtastic-2.7.28.d3m0000-meshcore-1.18.0", created: "2026-11-23T07:20:00+00:00",
     systems: [{ system: "meshtastic", version: "2.7.28.d3m0000", channel: "beta" }, { system: "meshcore", version: "1.18.0", channel: "release" }],
-    url: "https://github.com/TheLogsAreScreaming/NOTORYX-Forge-Releases/releases/download/firmware-demo/NOTORYX-Forge-firmware-pack.zip",
+    url: "https://gitlab.com/api/v4/projects/89744506/packages/generic/firmware-pack/demo/NOTORYX-Forge-firmware-pack.zip",
     size: 592_208_792, sha256: "0".repeat(64),
   };
 };
