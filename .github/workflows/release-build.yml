@@ -4,9 +4,10 @@ name: Release build
 # or Windows runners. GitLab (gitlab.com/notoryx1/notoryx-forge) is the real
 # home of the code.
 #
-# Pushing a tag like v0.1.0-test.8 builds everything and publishes the
-# installers as a release here; the "import-release" job in
-# gitlab.com/notoryx1/notoryx-forge-releases then copies them to GitLab.
+# Pushing a tag like v0.1.0-test.8 builds everything, publishes the
+# installers as a release here, then copies them to the GitLab releases
+# project (gitlab.com/notoryx1/notoryx-forge-releases), which is where
+# people download from. That needs the GITLAB_TOKEN secret.
 # Running it by hand from the Actions tab only builds (artifacts, no release).
 on:
   push:
@@ -186,3 +187,7 @@ jobs:
           notes="docs/release-notes/${GITHUB_REF_NAME}.md"
           if [ -f "$notes" ]; then arg=(--notes-file "$notes"); else arg=(--notes "NOTORYX Forge ${GITHUB_REF_NAME}"); fi
           gh release create "$GITHUB_REF_NAME" rel/* --prerelease --title "NOTORYX Forge ${GITHUB_REF_NAME#v}" "${arg[@]}"
+      - name: Copy to GitLab
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        run: python3 -I tools/gitlab_publish.py release "$GITHUB_REF_NAME" rel "docs/release-notes/${GITHUB_REF_NAME}.md"

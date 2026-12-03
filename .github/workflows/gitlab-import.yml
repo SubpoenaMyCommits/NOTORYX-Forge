@@ -1,0 +1,25 @@
+name: Copy a release to GitLab
+# Copies an existing release of this build mirror to the GitLab releases
+# project (gitlab.com/notoryx1/notoryx-forge-releases). Tagged builds do this
+# by themselves; use this to redo it. Needs the GITLAB_TOKEN secret.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v0.1.0-test.8"
+        required: true
+permissions:
+  contents: read
+jobs:
+  copy:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.tag }}" -R "$GITHUB_REPOSITORY" -D rel && ls -la rel
+      - name: Copy to GitLab
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        run: python3 -I tools/gitlab_publish.py release "${{ inputs.tag }}" rel "docs/release-notes/${{ inputs.tag }}.md"
