@@ -1,0 +1,32 @@
+name: Copy source to GitLab
+# Pushes a branch of this build mirror to the canonical source project
+# (gitlab.com/notoryx1/notoryx-forge) as a new branch, for a merge request
+# there. Never pushes to GitLab's main. Needs the GITLAB_TOKEN secret with
+# write access to the repository.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag here to copy"
+        required: true
+        default: main
+      branch:
+        description: "New branch name on GitLab"
+        required: true
+permissions:
+  contents: read
+jobs:
+  push:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Push to GitLab
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          case "$BRANCH" in main|master|"") echo "Refusing to push to $BRANCH"; exit 1 ;; esac
+          git push "https://oauth2:${GITLAB_TOKEN}@gitlab.com/notoryx1/notoryx-forge.git" "HEAD:refs/heads/${BRANCH}"
