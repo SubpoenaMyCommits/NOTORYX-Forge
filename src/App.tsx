@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, inApp, onLog } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, inApp, onLog, pickExport, pickTemplate } from "./api";
+import { applyTemplate, isTemplate, makeTemplate } from "./share";
 import { changes as listChanges, clone, draftOf, planFor, setPath } from "./model";
 import { START, sectionGroups, type Group } from "./groups";
-import { GroupView, validate, type Ctx } from "./Editor";
+import { GroupView, SearchView, validate, type Ctx } from "./Editor";
 import { ConnectView, FirmwareView, SnapshotsView, rememberPortName } from "./Views";
 import { LookPicker } from "./Looks";
 import { ChangeList } from "./ChangeList";
@@ -10,13 +11,17 @@ import { TeamView } from "./Team";
 import { newKit, type Kit } from "./kit";
 import { McBar, McProgram, McReview, McTeam, useMeshCore } from "./MeshCore";
 import type { Change, LogLine, Obj, Plan, RadioState, Schema, SnapshotEntry, Target, WriteResult } from "./types";
-import type { McState } from "./mc";
+import { mcChanges, type McState } from "./mc";
 import { FirmwareStatus, NewFirmwareBanner, UpdateSheet, UpdatesCard, keepPrint, useFirmware, type UpdateItem } from "./Update";
 import { CopyToRadio } from "./CopyTo";
+import { doctorMc, doctorMt } from "./doctor";
+import { DoctorCard } from "./DoctorCard";
+import { FleetView } from "./FleetView";
+import { RemoteAdminCard } from "./Remote";
 import { cloneDraft, cloneDraftMc, restoreDraft, restoreDraftMc } from "./clone";
 import { isMatch, matchMeshCore, matchMeshtastic, remembered, type NoMatch, type UpdateMatch } from "./updates";
 
-type Tab = "radios" | "program" | "team" | "snapshots" | "firmware";
+type Tab = "radios" | "program" | "team" | "fleet" | "snapshots" | "firmware";
 interface Radio { id: string; read: RadioState; draft: Plan }
 
 export default function App() {
@@ -47,6 +52,21 @@ export default function App() {
   useEffect(() => { api.schema().then(setSchema).catch((e) => setError(String(e))); }, []);
   useEffect(() => onLog((l) => setLog((x) => [...x.slice(-400), l])), []);
   useEffect(() => { document.getElementById("log-end")?.scrollIntoView({ block: "end" }); }, [log]);
+
+  // Ask before the window closes with edits that haven't been written.
+  const unsaved = useRef(0);
+  unsaved.current = radios.reduce((n, r) => n + listChanges(r.read, r.draft).length, 0) + mc.radios.reduce((n, r) => n + mcChanges(r.read, r.draft).length, 0);
+  useEffect(() => {
+    if (!inApp) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    Promise.all([import("@tauri-apps/api/window"), import("@tauri-apps/plugin-dialog")]).then(([w, d]) =>
+      w.getCurrentWindow().onCloseRequested(async (e) => {
+        const n = unsaved.current;
+        if (n && !(await d.ask(`${n} change${n === 1 ? " hasn't" : "s haven't"} been written to the radio${n === 1 ? "" : "s"}. Quit anyway and lose ${n === 1 ? "it" : "them"}?`, { title: "Quit NOTORYX Forge?", kind: "warning", okLabel: "Quit", cancelLabel: "Keep editing" }))) e.preventDefault();
+      })).then((un) => { if (gone) un(); else stop = un; }).catch(() => {});
+    return () => { gone = true; stop?.(); };
+  }, []);
 
   const radio = radios.find((r) => r.id === cur);
   const pending = useMemo(() => (radio ? listChanges(radio.read, radio.draft) : []), [radio]);
@@ -103,9 +123,14 @@ export default function App() {
     catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
   const close = async (id: string) => {
+    const r = radios.find((x) => x.id === id);
+    const edits = r ? listChanges(r.read, r.draft).length : 0;
+    if (edits && !window.confirm(`${String(r!.read.owner.long_name || r!.read.node_id)} has ${edits} change${edits === 1 ? "" : "s"} that haven't been written. Close it and lose them?`)) return;
     await api.disconnect(id).catch(() => {});
-    setRadios((rs) => rs.filter((r) => r.id !== id));
-    if (id === cur) { setCur(""); setTab("radios"); }
+    // Radios read over the mesh go with the radio on the cable that reached them.
+    const gone = (r: Radio) => r.id === id || r.id.endsWith(` via ${id}`);
+    setRadios((rs) => rs.filter((r) => !gone(r)));
+    if (id === cur || cur.endsWith(` via ${id}`)) { setCur(""); setTab("radios"); }
   };
 
   const openReview = async () => {
@@ -129,7 +154,7 @@ export default function App() {
   const cable = { reason: "Connected without a cable. Connect it by USB to update its firmware." };
   const fwMatch = useMemo(() => {
     const m: Record<string, UpdateMatch | NoMatch> = {};
-    for (const r of radios) m[r.id] = usb(r.read.target) ? matchMeshtastic(r.read, fw.pack, remembered("meshtastic", r.read.node_id)) : cable;
+    for (const r of radios) if (!r.read.via) m[r.id] = usb(r.read.target) ? matchMeshtastic(r.read, fw.pack, remembered("meshtastic", r.read.node_id)) : cable;
     for (const r of mc.radios) m[r.id] = usb(r.read.target) ? matchMeshCore(r.read, fw.pack, remembered("meshcore", r.read.node_id)) : cable;
     return m;
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -216,6 +241,28 @@ export default function App() {
       }
     } catch (e) { setNotice(String(e instanceof Error ? e.message : e)); }
   };
+  // Templates: a radio's settings without anything secret, to share or reuse.
+  const saveTemplate = async () => {
+    if (!radio) return;
+    const name = `${String(radio.read.owner.long_name || radio.read.node_id)} settings`;
+    const path = await pickExport(name, "forgetemplate", "Forge template");
+    if (!path) return;
+    try { await api.exportSave(path, JSON.stringify(makeTemplate(radio.read, name), null, 1)); setNotice(`Template saved: ${path}. It has no names, keys, passwords or Wi-Fi details, so it's safe to share.`); }
+    catch (e) { setNotice(String(e)); }
+  };
+  const useTemplate = async () => {
+    if (!radio) return;
+    const path = await pickTemplate();
+    if (!path) return;
+    try {
+      const t: unknown = JSON.parse(await api.exportLoad(path));
+      if (!isTemplate(t)) throw new Error("That file isn't a Forge template.");
+      const { draft, needKeys } = applyTemplate(t, radio.read);
+      setRadios((rs) => rs.map((r) => (r.id === radio.id ? { ...r, draft } : r)));
+      showDraft("meshtastic", radio.id, `Template "${t.name}" applied. This radio keeps its own name, keys and Wi-Fi.${needKeys.length ? ` Channel${needKeys.length === 1 ? "" : "s"} ${needKeys.join(", ")} need${needKeys.length === 1 ? "s" : ""} the group's key: enter it on Channels and keys.` : ""}`);
+    } catch (e) { setNotice(String(e instanceof Error ? e.message : e)); }
+  };
+
   const openRadios = [
     ...radios.map((r) => ({ id: r.id, system: "meshtastic" as const, nodeId: r.read.node_id, name: String(r.read.owner.long_name || r.read.node_id) })),
     ...mc.radios.map((r) => ({ id: r.id, system: "meshcore" as const, nodeId: r.read.node_id, name: r.read.settings.name || r.read.node_id })),
@@ -229,6 +276,8 @@ export default function App() {
     x.section ? c.path.startsWith(`${x.section.area}.${x.section.key}.`) :
     x.picks?.some((p) => c.path === (p.area === "owner" ? `owner.${p.field}` : `${p.area}.${p.section}.${p.field}`)));
   const invalid = radio && schema ? countInvalid(schema, radio.draft, radio.read) : 0;
+  const findings = useMemo(() => (radio ? doctorMt(radio.draft) : []), [radio]);
+  const mcFindings = useMemo(() => (mc.radio ? doctorMc(mc.radio.draft, mc.radio.read.kind) : []), [mc.radio]);
   const owner = radio?.read.owner ?? {};
   const meta = radio?.read.metadata ?? {};
   const lora = radio?.read.config.lora ?? {};
@@ -238,7 +287,7 @@ export default function App() {
       <header className="top">
         <div className="brand"><img src="/icon.png" alt="" />NOTORYX FORGE<span className="ver" title="Forge version">{__FORGE_VERSION__}</span></div>
         <nav className="tabs" aria-label="Workspaces">
-          {(["radios", "program", "team", "snapshots", "firmware"] as Tab[]).map((t) => (
+          {(["radios", "program", "team", "fleet", "snapshots", "firmware"] as Tab[]).map((t) => (
             <button key={t} className={`tab${tab === t ? " on" : ""}`} onClick={() => setTab(t)} disabled={t === "program" && !(isMc ? mc.radio : radio)}>{t === "team" ? "Team kit" : t[0].toUpperCase() + t.slice(1)}</button>
           ))}
         </nav>
@@ -282,6 +331,7 @@ export default function App() {
           onShow={(id) => { const m = mc.radios.some((r) => r.id === id); pickSystem(m ? "meshcore" : "meshtastic"); if (m) mc.setCur(id); else setCur(id); setTab("program"); }} /></div>}
       {tab === "team" && isMc && <div className="main" style={{ gridTemplateColumns: "1fr" }}><McTeam mc={mc} skipPorts={radios.map((r) => r.id)} /></div>}
       {tab === "program" && isMc && mc.radio && <McProgram mc={mc} firmware={<>
+        <DoctorCard findings={mcFindings} onFix={(f) => { const r = mc.radio!; const d = { ...r.draft, settings: { ...r.draft.settings }, channels: r.draft.channels.map((c) => ({ ...c })) }; f.fix?.apply(d); mc.setDraft(r.id, d); }} />
         <CopyToRadio system="meshcore" others={openRadios.filter((o) => o.system === "meshcore" && o.id !== mc.radio!.id)} onCopy={(to) => copyMc(mc.radio!.read, to, `Settings from ${mc.radio!.read.settings.name || mc.radio!.read.node_id} copied in.`)} />
         {fwMatch[mc.radio.id] && <FirmwareStatus system="meshcore" nodeId={mc.radio.read.node_id} match={fwMatch[mc.radio.id]} onUpdate={() => updateOne(mc.radio!.id)} onPicked={() => setPicked((n) => n + 1)} />}
       </>} />}
@@ -291,6 +341,7 @@ export default function App() {
           onWritten={written} onOpenAll={openAll} opening={opening} />
         {error && <div className="page" style={{ paddingTop: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div></div>}
       </div>}
+      {tab === "fleet" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><FleetView packVersions={Object.fromEntries((fw.pack?.manifest.systems ?? []).map((s) => [s.system, s.version]))} /></div>}
       {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView radios={openRadios} onUse={useSnapshot} /></div>}
       {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr", alignContent: "start" }}>
         <UpdatesCard fw={fw} items={updateItems} others={notUpdatable} onOpenAll={openEverything} opening={opening} onUpdate={setUpdating} />
@@ -305,6 +356,7 @@ export default function App() {
               <div style={{ fontFamily: "var(--f-head)", fontSize: 17, fontWeight: 600, marginTop: 6 }}>{String(owner.long_name || radio.read.node_id)}</div>
               <div className="kv">
                 <span>Node</span><span>{radio.read.node_id}</span>
+                {radio.read.via && <><span>Reached</span><span title="Read and written over the mesh">over the mesh via {radio.read.via}</span></>}
                 <span>Firmware</span><span>{String(meta.firmware_version ?? "—")}</span>
                 <span>Hardware</span><span>{String(meta.hw_model ?? owner.hw_model ?? "—")}</span>
                 <span>Region</span><span>{String(lora.region ?? "—")}</span>
@@ -313,24 +365,33 @@ export default function App() {
               </div>
               <CopyToRadio system="meshtastic" others={openRadios.filter((o) => o.system === "meshtastic" && o.id !== radio.id)} onCopy={(to, wifi) => copyMt(radio.read, to, wifi, `Settings from ${String(owner.long_name || radio.read.node_id)} copied in.`)} />
               {fwMatch[radio.id] && <FirmwareStatus system="meshtastic" nodeId={radio.read.node_id} match={fwMatch[radio.id]} onUpdate={() => updateOne(radio.id)} onPicked={() => setPicked((n) => n + 1)} />}
-              <div className="row"><button className="btn small" onClick={() => close(radio.id)}>Close radio</button></div>
+              <div className="row" style={{ flexWrap: "wrap", justifyContent: "flex-start" }}>
+                <button className="btn small" onClick={saveTemplate} disabled={!inApp} title="Save these settings without names, keys or passwords, to share or reuse">Save as template…</button>
+                <button className="btn small" onClick={useTemplate} disabled={!inApp} title="Lay a saved template over this radio; you review before writing">Apply template…</button>
+                <button className="btn small" onClick={() => close(radio.id)}>Close radio</button>
+              </div>
             </div>
-            <input type="text" id="find" placeholder="Search every setting" value={query} onChange={(e) => setQuery(e.target.value)} />
+            {!radio.read.via && <RemoteAdminCard via={radio.id} radio={radio.read} onOpened={(id, state) => { setRadios((rs) => [...rs.filter((r) => r.id !== id), { id, read: state, draft: draftOf(state) }]); setCur(id); }} />}
+            <input type="search" id="find" placeholder="Search every setting" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
             <nav className="tree" aria-label="Settings">
               <div className="lbl">Start here</div>
-              {START.map((x) => <NodeBtn key={x.id} g={x} on={x.id === g.id} dirty={dirty(x)} pick={setGroup} />)}
+              {START.map((x) => <NodeBtn key={x.id} g={x} on={!query.trim() && x.id === g.id} dirty={dirty(x)} pick={(id) => { setGroup(id); setQuery(""); }} />)}
               <div className="lbl" style={{ marginTop: 10 }}>Radio settings</div>
-              {extra.config.map((x) => <NodeBtn key={x.id} g={x} on={x.id === g.id} dirty={dirty(x)} pick={setGroup} />)}
+              {extra.config.map((x) => <NodeBtn key={x.id} g={x} on={!query.trim() && x.id === g.id} dirty={dirty(x)} pick={(id) => { setGroup(id); setQuery(""); }} />)}
               <div className="lbl" style={{ marginTop: 10 }}>Modules</div>
-              {extra.modules.map((x) => <NodeBtn key={x.id} g={x} on={x.id === g.id} dirty={dirty(x)} pick={setGroup} />)}
+              {extra.modules.map((x) => <NodeBtn key={x.id} g={x} on={!query.trim() && x.id === g.id} dirty={dirty(x)} pick={(id) => { setGroup(id); setQuery(""); }} />)}
             </nav>
           </aside>
           <main className="editor">
-            <GroupView c={{ schema, read: radio.read, draft: radio.draft, query, set }} g={g} />
+            {error && <div className="errbox" style={{ whiteSpace: "pre-line", marginBottom: 12 }}>{error} <button className="btn small" onClick={() => setError("")}>OK</button></div>}
+            {query.trim()
+              ? <SearchView c={{ schema, read: radio.read, draft: radio.draft, query: query.trim(), set }} groups={allGroups} onOpen={(id) => { setGroup(id); setQuery(""); }} />
+              : <GroupView c={{ schema, read: radio.read, draft: radio.draft, query, set, replace: (fn) => setRadios((rs) => rs.map((r) => (r.id === cur ? { ...r, draft: fn(r.draft) } : r))) }} g={g} />}
           </main>
           <aside className="tray">
             <div className="lbl">Changes waiting</div>
             <ChangeList changes={pending} />
+            <DoctorCard findings={findings} onFix={(f) => update((d) => f.fix?.apply(d))} />
             <div className="card" style={{ background: "var(--ink)" }}>
               <div className="lbl">Checks</div>
               <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
@@ -357,7 +418,9 @@ export default function App() {
             <h2 id="rv-h">{review.result ? (review.result.verified ? "Done. The radio matches." : "Written, but not everything stuck") : `Write to ${String(owner.long_name || radio.read.node_id)}?`}</h2>
             <p className="sub" style={{ margin: "0 0 10px" }}>
               {review.result ? (review.result.verified ? "A snapshot of the new settings is saved. Earlier snapshots are kept." : "The radio reported different values for the fields below. It may have refused them, or needs a restart.")
-                : "These go in one transaction. Nothing is written until you press Write."}
+                : radio.read.via
+                  ? `These go over the mesh through ${radio.read.via}, in one transaction. Changing the region, preset or channels can cut this radio off from the mesh: change those in person.`
+                  : "These go in one transaction. Nothing is written until you press Write."}
             </p>
             {!review.result && <ChangeList changes={review.changes} />}
             {review.result && !review.result.verified && <ChangeList changes={review.result.mismatches} label="Radio reports" />}

@@ -8,6 +8,7 @@ pub mod meshcore;
 pub mod meshtastic;
 pub mod proto;
 pub mod schema;
+pub mod share;
 pub mod snapshots;
 pub mod update;
 
@@ -52,7 +53,51 @@ fn err(e: anyhow::Error) -> String {
 }
 
 fn session(f: &Forge, id: &str) -> R<Arc<Mutex<Session>>> {
+    let id = remote_of(id).map_or(id, |(local, _)| local);
     f.sessions.lock().unwrap().get(id).cloned().ok_or_else(|| "That radio isn't connected any more".to_string())
+}
+
+/// Radios reached over the mesh have ids like "!1a2b3c4d via /dev/cu.usbmodem1101":
+/// the remote node, then the id of the radio on the cable that reaches it.
+const VIA: &str = " via ";
+fn remote_of(id: &str) -> Option<(&str, u32)> {
+    let (node, local) = id.split_once(VIA)?;
+    let n = u32::from_str_radix(node.trim().trim_start_matches('!'), 16).ok()?;
+    Some((local, n))
+}
+
+/// Parse a node id the way people type it: "!1a2b3c4d", "1a2b3c4d" or a decimal node number.
+fn parse_node(text: &str) -> R<u32> {
+    let t = text.trim();
+    let hex = t.trim_start_matches('!');
+    let bad = || format!("\"{t}\" isn't a node id. It looks like !1a2b3c4d.");
+    if t.starts_with('!') || (hex.len() == 8 && hex.chars().all(|c| c.is_ascii_hexdigit())) {
+        return u32::from_str_radix(hex, 16).map_err(|_| bad());
+    }
+    t.parse::<u32>().map_err(|_| bad())
+}
+
+/// Read another radio over the mesh through the radio on the cable (`via`).
+#[tauri::command]
+async fn remote_open(app: AppHandle, forge: State<'_, Forge>, via: String, node: String) -> R<Connected> {
+    let dest = parse_node(&node)?;
+    let s = session(&forge, &via)?;
+    let id = format!("!{dest:08x}{VIA}{via}");
+    let log = logger(&app, &id);
+    let dir = data_dir(&app)?;
+    let state = blocking(move || {
+        let st = s.lock().unwrap().remote_read(dest, &log)?;
+        snapshots::save(&dir, &st, "Read over the mesh")?;
+        Ok(st)
+    })
+    .await?;
+    Ok(Connected { id, state })
+}
+
+/// This radio's public key, for other radios' admin key lists.
+#[tauri::command]
+fn public_key(forge: State<'_, Forge>, id: String) -> R<Option<String>> {
+    Ok(session(&forge, &id)?.lock().unwrap().public_key())
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> R<T> {
@@ -116,9 +161,13 @@ async fn read(app: AppHandle, forge: State<'_, Forge>, id: String) -> R<RadioSta
     let s = session(&forge, &id)?;
     let log = logger(&app, &id);
     let dir = data_dir(&app)?;
+    let remote = remote_of(&id).map(|(_, n)| n);
     blocking(move || {
-        let st = s.lock().unwrap().read(&log)?;
-        snapshots::save(&dir, &st, "Read again")?;
+        let st = match remote {
+            Some(n) => s.lock().unwrap().remote_read(n, &log)?,
+            None => s.lock().unwrap().read(&log)?,
+        };
+        snapshots::save(&dir, &st, if remote.is_some() { "Read over the mesh" } else { "Read again" })?;
         Ok(st)
     })
     .await
@@ -126,7 +175,13 @@ async fn read(app: AppHandle, forge: State<'_, Forge>, id: String) -> R<RadioSta
 
 #[tauri::command]
 fn changes(forge: State<'_, Forge>, id: String, plan: Plan) -> R<Vec<Change>> {
-    session(&forge, &id)?.lock().unwrap().changes(&plan).map_err(err)
+    let s = session(&forge, &id)?;
+    let s = s.lock().unwrap();
+    match remote_of(&id) {
+        Some((_, n)) => s.remote_changes(n, &plan),
+        None => s.changes(&plan),
+    }
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -134,8 +189,12 @@ async fn write(app: AppHandle, forge: State<'_, Forge>, id: String, plan: Plan) 
     let s = session(&forge, &id)?;
     let log = logger(&app, &id);
     let dir = data_dir(&app)?;
+    let remote = remote_of(&id).map(|(_, n)| n);
     blocking(move || {
-        let r = s.lock().unwrap().write(&plan, &log)?;
+        let r = match remote {
+            Some(n) => s.lock().unwrap().remote_write(n, &plan, &log)?,
+            None => s.lock().unwrap().write(&plan, &log)?,
+        };
         if let Some(after) = &r.after {
             snapshots::save(&dir, after, "After edit")?;
         }
@@ -146,6 +205,9 @@ async fn write(app: AppHandle, forge: State<'_, Forge>, id: String, plan: Plan) 
 
 #[tauri::command]
 fn disconnect(forge: State<'_, Forge>, id: String) {
+    if remote_of(&id).is_some() {
+        return; // nothing to close: the radio on the cable stays open
+    }
     if let Some(s) = forge.sessions.lock().unwrap().remove(&id) {
         if let Ok(mut s) = s.try_lock() {
             s.close();
@@ -492,6 +554,54 @@ fn kit_save(path: String, text: String) -> R<()> {
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
 }
 
+/// A share link (and QR code text) for a radio's channels, optionally with its radio settings.
+#[tauri::command]
+fn channel_url(channels: Vec<serde_json::Value>, lora: Option<serde_json::Value>) -> R<String> {
+    share::channel_url(&channels, lora.as_ref()).map_err(|e| format!("{e:#}"))
+}
+
+/// The channels (and radio settings) inside a share link.
+#[tauri::command]
+fn parse_channel_url(text: String) -> R<serde_json::Value> {
+    share::parse_channel_url(&text).map_err(|e| format!("{e:#}"))
+}
+
+/// File types Forge writes for you to keep or share: fleet lists, printable
+/// radio cards and settings templates. Anything else is refused.
+const EXPORT_TYPES: &[&str] = &["csv", "html", "json", "forgetemplate"];
+
+#[tauri::command]
+fn export_save(path: String, text: String) -> R<()> {
+    let p = PathBuf::from(&path);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !EXPORT_TYPES.contains(&ext.as_str()) {
+        return Err(format!("Forge only saves {} files here", EXPORT_TYPES.join(", ")));
+    }
+    let tmp = p.with_extension(format!("{ext}.tmp"));
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
+/// Read back a file Forge saved for sharing (a settings template). Small files only.
+#[tauri::command]
+fn export_load(path: String) -> R<String> {
+    let p = PathBuf::from(&path);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !["forgetemplate", "json"].contains(&ext.as_str()) {
+        return Err("Choose a Forge template (.forgetemplate)".into());
+    }
+    let len = std::fs::metadata(&p).map_err(|e| e.to_string())?.len();
+    if len > 2_000_000 {
+        return Err("That file is too big to be a Forge template".into());
+    }
+    std::fs::read_to_string(&p).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn kit_load(path: String) -> R<String> {
     let p = kit_path(&path)?;
@@ -517,6 +627,12 @@ pub fn run() {
             disconnect,
             snapshot_list,
             snapshot_load,
+            export_save,
+            channel_url,
+            parse_channel_url,
+            export_load,
+            remote_open,
+            public_key,
             firmware_packs,
             firmware_import,
             uf2_drives,
@@ -539,4 +655,19 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running NOTORYX Forge");
+}
+
+#[cfg(test)]
+mod remote_id_tests {
+    use super::*;
+
+    #[test]
+    fn remote_ids_and_node_ids_parse() {
+        assert_eq!(remote_of("!1a2b3c4d via /dev/cu.usbmodem1101"), Some(("/dev/cu.usbmodem1101", 0x1a2b3c4d)));
+        assert_eq!(remote_of("/dev/cu.usbmodem1101"), None);
+        assert_eq!(parse_node("!1a2b3c4d"), Ok(0x1a2b3c4d));
+        assert_eq!(parse_node("1A2B3C4D"), Ok(0x1a2b3c4d));
+        assert_eq!(parse_node("439041101"), Ok(439041101));
+        assert!(parse_node("hill").is_err());
+    }
 }

@@ -117,17 +117,23 @@ export interface OpenRadio { id: string; system: "meshtastic" | "meshcore"; node
 export function SnapshotsView({ nodeId, radios = [], onUse }: { nodeId?: string; radios?: OpenRadio[]; onUse?: (s: SnapshotEntry, targetId: string) => void }) {
   const [list, setList] = useState<SnapshotEntry[]>([]);
   const [copyTo, setCopyTo] = useState<Record<string, string>>({});
+  const [q, setQ] = useState("");
   useEffect(() => { api.snapshots(nodeId).then(setList).catch(() => setList([])); }, [nodeId]);
   const norm = (n: string) => n.replace(/^!/, "");
+  const shown = list.filter((s) => !q.trim() || `${s.name ?? ""} ${s.node_id} ${s.label} ${s.system ?? "meshtastic"} ${new Date(s.read_at).toLocaleString()}`.toLowerCase().includes(q.trim().toLowerCase()));
   return (
     <div className="page">
       <div className="lbl">Snapshots</div>
       <h1>Every read, kept on this computer</h1>
       <p className="sub">Forge saves a snapshot each time it reads a radio and after every write. They include channel keys, so they stay in your user folder and are never uploaded. <b>Restore</b> puts a radio back the way it was; <b>Copy</b> uses a snapshot as a template for another radio, which keeps its own name and keys. Both open the changes for review first.</p>
-      {list.length === 0 ? <p className="empty">No snapshots yet. Read a radio to make the first one.</p> : (
+      {list.length > 0 && <div className="row" style={{ justifyContent: "flex-start", marginBottom: 10 }}>
+        <input type="search" aria-label="Find snapshots" placeholder="Find by radio name, node or date" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1, maxWidth: 360 }} />
+        <span className="pill">{q.trim() ? `${shown.length} of ${list.length}` : `${list.length} snapshot${list.length === 1 ? "" : "s"}`}</span>
+      </div>}
+      {list.length === 0 ? <p className="empty">No snapshots yet. Read a radio to make the first one.</p> : shown.length === 0 ? <p className="empty">No snapshot matches "{q.trim()}".</p> : (
         <table className="fw">
           <thead><tr><th>When</th><th>Radio</th><th>Node</th><th>What</th>{onUse && <th>Use</th>}</tr></thead>
-          <tbody>{list.map((s) => {
+          <tbody>{shown.map((s) => {
             const sys = s.system ?? "meshtastic";
             const self = radios.find((r) => r.system === sys && norm(r.nodeId) === norm(s.node_id));
             const others = radios.filter((r) => r.system === sys && r !== self);
@@ -155,6 +161,8 @@ export function SnapshotsView({ nodeId, radios = [], onUse }: { nodeId?: string;
   );
 }
 
+/** Rows drawn at once in the firmware list; search narrows it. */
+const SHOWN = 300;
 const MB = (n: number) => `${(n / 1048576).toFixed(n > 10485760 ? 0 : 1)} MB`;
 
 /** An open radio's firmware build, shown first on the Firmware tab. */
@@ -229,11 +237,13 @@ export function FirmwareView({ mine = [] }: { mine?: MyBoard[] }) {
           For an unattended site, keep it on MeshCore 1.17.1 for now. Nodes on mains or USB power are fine.
         </div>
       )}
-      {system && (
+      {system && rows.length > SHOWN && <p className="sub" style={{ margin: "0 0 8px" }}>Showing {SHOWN} of {rows.length} boards{mine.length ? ", yours first" : ""}. Type in Find a board to narrow the list.</p>}
+      {system && rows.length === 0 && <p className="empty">No board matches "{q}". Try part of the name, like heltec or rak.</p>}
+      {system && rows.length > 0 && (
         <table className="fw">
           <thead><tr><th>Board</th><th>{sys === "meshcore" ? "Role" : "Chip"}</th><th>Files</th><th>Flash</th></tr></thead>
           <tbody>
-            {rows.slice(0, 300).map((t) => {
+            {rows.slice(0, SHOWN).map((t) => {
               const uf2 = t.files.find((f) => f.part === "uf2");
               const note = sys === "meshcore" ? meshcorePowerNote(system.version, t) : null;
               return (

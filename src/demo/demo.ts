@@ -104,7 +104,22 @@ export async function write(id: string, plan: Plan): Promise<WriteResult> {
   log(id, "verify", `Read back ${ch.length} of ${ch.length} changes — matches`);
   return { written: ch.length, acked: ch.length + 2, verified: true, mismatches: [], after: clone(st) };
 }
-export const disconnect = async (id: string) => void radios.delete(id);
+export const disconnect = async (id: string) => { if (!id.includes(" via ")) radios.delete(id); };
+export async function remoteOpen(via: string, node: string) {
+  const hex = node.trim().replace(/^!/, "").toLowerCase();
+  if (!/^[0-9a-f]{8}$/.test(hex)) throw new Error(`"${node.trim()}" isn't a node id. It looks like !1a2b3c4d.`);
+  const id = `!${hex} via ${via}`;
+  log(id, "link", `Asking !${hex} for its settings over the mesh (demo radio, example data)`);
+  await wait(1200);
+  const st = sample(id, radios.size);
+  st.node_id = `!${hex}`; st.node_num = parseInt(hex, 16); st.via = radios.get(via)?.node_id ?? via;
+  st.owner = { ...st.owner, long_name: "Hilltop relay (demo)", short_name: "HILL" };
+  st.config.device = { ...st.config.device, role: "ROUTER" };
+  radios.set(id, st);
+  log(id, "read", "Read over the mesh: 33 settings sections, 8 channel slots, owner");
+  return { id, state: clone(st) };
+}
+export const publicKey = async (_id: string) => "Dm0Bz3n9sK7c1qJp+demo+key+not+real+Xy8wQ4tR2uE=";
 export const snapshots = async () => [
   { file: "a/1", node_id: "!a1b2c3d4", label: "Read on the bench", read_at: new Date().toISOString(), name: "Base Camp 1", system: "meshtastic" as const },
   { file: "a/0", node_id: "!a1b2c3d4", label: "Before trail trip", read_at: "2026-11-12T18:02:00", name: "Base Camp 1", system: "meshtastic" as const },

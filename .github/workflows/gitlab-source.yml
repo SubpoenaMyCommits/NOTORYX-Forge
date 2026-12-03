@@ -1,0 +1,44 @@
+name: Copy source to GitLab
+# Copies a branch of this build mirror to the canonical source project
+# (gitlab.com/notoryx1/notoryx-forge) as a new branch, for a merge request
+# there. The two have separate histories, so the files are laid over GitLab's
+# main as one new commit. Never pushes to GitLab's main. Needs the
+# GITLAB_TOKEN secret with write access to the repository.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag here to copy"
+        required: true
+        default: main
+      branch:
+        description: "New branch name on GitLab"
+        required: true
+permissions:
+  contents: read
+jobs:
+  push:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Push to GitLab
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          case "$BRANCH" in main|master|"") echo "Refusing to push to $BRANCH"; exit 1 ;; esac
+          url="https://oauth2:${GITLAB_TOKEN}@gitlab.com/notoryx1/notoryx-forge.git"
+          src=$(pwd)
+          git clone --depth 1 "$url" ../gl
+          cd ../gl
+          git checkout -b "$BRANCH"
+          git ls-files -z | xargs -0 rm -f
+          (cd "$src" && git ls-files -z | xargs -0 tar -cf -) | tar -xf -
+          git add -A
+          git -c user.name="Notoryx Ops" -c user.email="ops@notoryx.invalid" commit -q \
+            -m "Copy from build mirror: $(cd "$src" && git log -1 --format=%s)" \
+            -m "Mirror commit $(cd "$src" && git rev-parse HEAD)"
+          git show --stat HEAD | tail -5
+          git push "$url" "HEAD:refs/heads/${BRANCH}"
