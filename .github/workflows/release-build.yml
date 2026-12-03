@@ -75,10 +75,10 @@ jobs:
           key: ${{ matrix.name }}
       - run: npm ci
       - name: Unpack the firmware pack into the app
-        if: inputs.with_firmware != false
+        if: github.event_name == 'push' || inputs.with_firmware
         uses: actions/download-artifact@v4
         with: { name: firmware-pack, path: pack }
-      - if: inputs.with_firmware != false
+      - if: github.event_name == 'push' || inputs.with_firmware
         shell: bash
         run: |
           python3 -c "import zipfile; zipfile.ZipFile('pack/NOTORYX-Forge-firmware-pack.zip').extractall('src-tauri')"
@@ -170,6 +170,12 @@ jobs:
               *) new="$(echo "$base" | sed 's/^NOTORYX Forge_/NOTORYX-Forge_/')" ;;
             esac
             cp "$f" "rel/$new"
+          done
+          # Every installer carries the offline firmware (hundreds of MB). A small
+          # one means the firmware step was skipped: stop instead of publishing it.
+          for f in rel/*.dmg rel/*.exe rel/*.deb rel/*.AppImage rel/*.app.zip; do
+            size=$(stat -c %s "$f")
+            if [ "$size" -lt 100000000 ]; then echo "::error::$f is only $size bytes: the firmware pack is missing"; exit 1; fi
           done
           (cd rel && sha256sum NOTORYX-Forge* > SHA256SUMS && cat SHA256SUMS && ls -la)
       - name: Publish the prerelease
