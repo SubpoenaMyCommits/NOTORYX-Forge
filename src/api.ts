@@ -45,6 +45,7 @@ export const api = {
   mcChanges: (id: string, plan: McPlan): Promise<Change[]> => (inApp ? invoke("mc_changes", { id, plan }) : Promise.resolve([])),
   mcWrite: (id: string, plan: McPlan): Promise<McWriteResult> => (inApp ? invoke("mc_write", { id, plan }) : demo.mcWrite(id, plan)),
   mcDisconnect: (id: string): Promise<void> => (inApp ? invoke("mc_disconnect", { id }) : demo.mcDisconnect(id)),
+  exportSave: (path: string, text: string): Promise<void> => (inApp ? invoke("export_save", { path, text }) : Promise.reject("Saving files works in the app")),
   kitSave: (path: string, text: string): Promise<void> => (inApp ? invoke("kit_save", { path, text }) : Promise.reject("Saving kits works in the app")),
   firmwareLatest: (): Promise<Latest> => (inApp ? invoke("firmware_latest") : demo.firmwareLatest()),
   firmwareDownload: (latest: Latest): Promise<string> => (inApp ? invoke("firmware_download", { latest }) : demo.firmwareDownload(latest)),
@@ -100,5 +101,13 @@ export async function pickFile(): Promise<string | null> {
   if (!inApp) return null;
   const { open } = await import("@tauri-apps/plugin-dialog");
   const r = await open({ multiple: false, filters: [{ name: "Firmware pack", extensions: ["zip"] }] });
+  return typeof r === "string" ? r : null;
+}
+
+/** Ask where to save an exported file (fleet list, radio cards, template). */
+export async function pickExport(name: string, ext: "csv" | "html" | "json" | "forgetemplate", what: string): Promise<string | null> {
+  if (!inApp) return null;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const r = await save({ defaultPath: `${name.replace(/[^\w .-]+/g, "").trim() || "NOTORYX Forge"}.${ext}`, filters: [{ name: what, extensions: [ext] }] });
   return typeof r === "string" ? r : null;
 }

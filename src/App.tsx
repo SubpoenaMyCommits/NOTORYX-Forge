@@ -15,10 +15,11 @@ import { FirmwareStatus, NewFirmwareBanner, UpdateSheet, UpdatesCard, keepPrint,
 import { CopyToRadio } from "./CopyTo";
 import { doctorMc, doctorMt } from "./doctor";
 import { DoctorCard } from "./DoctorCard";
+import { FleetView } from "./FleetView";
 import { cloneDraft, cloneDraftMc, restoreDraft, restoreDraftMc } from "./clone";
 import { isMatch, matchMeshCore, matchMeshtastic, remembered, type NoMatch, type UpdateMatch } from "./updates";
 
-type Tab = "radios" | "program" | "team" | "snapshots" | "firmware";
+type Tab = "radios" | "program" | "team" | "fleet" | "snapshots" | "firmware";
 interface Radio { id: string; read: RadioState; draft: Plan }
 
 export default function App() {
@@ -260,7 +261,7 @@ export default function App() {
       <header className="top">
         <div className="brand"><img src="/icon.png" alt="" />NOTORYX FORGE<span className="ver" title="Forge version">{__FORGE_VERSION__}</span></div>
         <nav className="tabs" aria-label="Workspaces">
-          {(["radios", "program", "team", "snapshots", "firmware"] as Tab[]).map((t) => (
+          {(["radios", "program", "team", "fleet", "snapshots", "firmware"] as Tab[]).map((t) => (
             <button key={t} className={`tab${tab === t ? " on" : ""}`} onClick={() => setTab(t)} disabled={t === "program" && !(isMc ? mc.radio : radio)}>{t === "team" ? "Team kit" : t[0].toUpperCase() + t.slice(1)}</button>
           ))}
         </nav>
@@ -314,6 +315,7 @@ export default function App() {
           onWritten={written} onOpenAll={openAll} opening={opening} />
         {error && <div className="page" style={{ paddingTop: 0 }}><div className="errbox" style={{ whiteSpace: "pre-line" }}>{error}</div></div>}
       </div>}
+      {tab === "fleet" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><FleetView packVersions={Object.fromEntries((fw.pack?.manifest.systems ?? []).map((s) => [s.system, s.version]))} /></div>}
       {tab === "snapshots" && <div className="main" style={{ gridTemplateColumns: "1fr" }}><SnapshotsView radios={openRadios} onUse={useSnapshot} /></div>}
       {tab === "firmware" && <div className="main" style={{ gridTemplateColumns: "1fr", alignContent: "start" }}>
         <UpdatesCard fw={fw} items={updateItems} others={notUpdatable} onOpenAll={openEverything} opening={opening} onUpdate={setUpdating} />

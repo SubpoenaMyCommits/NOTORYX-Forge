@@ -257,3 +257,5 @@ table.fw td.mono { font-family: var(--f-data); font-size: 12px; }
 .doctor .dx-danger .check i, .doctor .dx-danger .check b { color: var(--bad); }
 .doctor .dx-warn .check i { color: var(--heat); }
 .doctor .dx-tip .check i { color: var(--cool); }
+.linkish { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+.linkish:hover b, .linkish:focus-visible b { text-decoration: underline; }

@@ -492,6 +492,27 @@ fn kit_save(path: String, text: String) -> R<()> {
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
 }
 
+/// File types Forge writes for you to keep or share: fleet lists, printable
+/// radio cards and settings templates. Anything else is refused.
+const EXPORT_TYPES: &[&str] = &["csv", "html", "json", "forgetemplate"];
+
+#[tauri::command]
+fn export_save(path: String, text: String) -> R<()> {
+    let p = PathBuf::from(&path);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !EXPORT_TYPES.contains(&ext.as_str()) {
+        return Err(format!("Forge only saves {} files here", EXPORT_TYPES.join(", ")));
+    }
+    let tmp = p.with_extension(format!("{ext}.tmp"));
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn kit_load(path: String) -> R<String> {
     let p = kit_path(&path)?;
@@ -517,6 +538,7 @@ pub fn run() {
             disconnect,
             snapshot_list,
             snapshot_load,
+            export_save,
             firmware_packs,
             firmware_import,
             uf2_drives,
