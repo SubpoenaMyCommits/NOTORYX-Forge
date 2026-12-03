@@ -171,11 +171,11 @@ jobs:
             esac
             cp "$f" "rel/$new"
           done
-          # Every installer carries the offline firmware (hundreds of MB). A small
+          # Every installer carries the offline firmware (85 MB to 600 MB). A small
           # one means the firmware step was skipped: stop instead of publishing it.
           for f in rel/*.dmg rel/*.exe rel/*.deb rel/*.AppImage rel/*.app.zip; do
             size=$(stat -c %s "$f")
-            if [ "$size" -lt 100000000 ]; then echo "::error::$f is only $size bytes: the firmware pack is missing"; exit 1; fi
+            if [ "$size" -lt 40000000 ]; then echo "::error::$f is only $size bytes: the firmware pack is missing"; exit 1; fi
           done
           (cd rel && sha256sum NOTORYX-Forge* > SHA256SUMS && cat SHA256SUMS && ls -la)
       - name: Publish the prerelease
