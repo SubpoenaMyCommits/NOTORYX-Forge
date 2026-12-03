@@ -1,6 +1,7 @@
 // MeshCore workspace: open radios, edit settings, review and write, team kits.
 import { useMemo, useState, type ReactNode } from "react";
-import { api, inApp, pickKitOpen, pickKitSave } from "./api";
+import { api } from "./api";
+import { KitFileButtons } from "./KitFile";
 import { ChangeList } from "./ChangeList";
 import { rememberPortName } from "./Views";
 import {
@@ -398,16 +399,6 @@ export function McTeam({ mc, skipPorts }: { mc: MeshCoreApi; skipPorts: string[]
       } catch (e) { setStatus((s) => ({ ...s, [p.m.id]: { state: "failed", msg: String(e) } })); }
     }
   };
-  const save = async () => {
-    const path = await pickKitSave(kit.name);
-    if (!path) return;
-    api.kitSave(path, JSON.stringify(kit, null, 2)).then(() => setNote("Kit saved. It holds the channel keys: keep it private.")).catch((e) => setNote(String(e)));
-  };
-  const load = async () => {
-    const path = await pickKitOpen();
-    if (!path) return;
-    try { setKit(parseMcKit(await api.kitLoad(path))); setNote("Kit opened."); } catch (e) { setNote(String(e)); }
-  };
   const preset = PRESETS.find((p) => kit.radio && sameValue(p.radio, kit.radio));
   return (
     <div className="page">
@@ -416,11 +407,11 @@ export function McTeam({ mc, skipPorts }: { mc: MeshCoreApi; skipPorts: string[]
       <p className="sub">One kit gives every radio its own name and the same radio settings and channels. Companion radios get the channels; repeaters and room servers get the name and radio settings. Each radio keeps its own identity key.</p>
       <div className="teamgrid">
         <div className="card">
-          <div className="row" style={{ justifyContent: "space-between", marginTop: 0 }}>
+          <div className="row" style={{ justifyContent: "space-between", marginTop: 0, flexWrap: "wrap" }}>
             <input type="text" aria-label="Kit name" value={kit.name} onChange={(e) => up({ name: e.target.value })} style={{ flex: 1 }} />
             <button className="btn small" onClick={() => { if (window.confirm("Start a new kit? The current one's keys are gone unless you saved it.")) { setKit(newMcKit()); setStatus({}); } }}>New</button>
-            <button className="btn small" onClick={load} disabled={!inApp}>Open…</button>
-            <button className="btn small" onClick={save} disabled={!inApp}>Save…</button>
+            <KitFileButtons name={kit.name} text={() => JSON.stringify(kit, null, 2)} onMsg={setNote}
+              onOpened={(x) => { try { setKit(parseMcKit(x)); setNote("Kit opened."); } catch (e) { setNote(String(e instanceof Error ? e.message : e)); } }} />
           </div>
           {note && <p className="sub">{note}</p>}
           <div className="fields" style={{ marginTop: 10 }}>

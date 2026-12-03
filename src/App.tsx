@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, inApp, onLog } from "./api";
+import { api, inApp, onLog, pickExport, pickTemplate } from "./api";
+import { applyTemplate, isTemplate, makeTemplate } from "./share";
 import { changes as listChanges, clone, draftOf, planFor, setPath } from "./model";
 import { START, sectionGroups, type Group } from "./groups";
 import { GroupView, SearchView, validate, type Ctx } from "./Editor";
@@ -237,6 +238,28 @@ export default function App() {
       }
     } catch (e) { setNotice(String(e instanceof Error ? e.message : e)); }
   };
+  // Templates: a radio's settings without anything secret, to share or reuse.
+  const saveTemplate = async () => {
+    if (!radio) return;
+    const name = `${String(radio.read.owner.long_name || radio.read.node_id)} settings`;
+    const path = await pickExport(name, "forgetemplate", "Forge template");
+    if (!path) return;
+    try { await api.exportSave(path, JSON.stringify(makeTemplate(radio.read, name), null, 1)); setNotice(`Template saved: ${path}. It has no names, keys, passwords or Wi-Fi details, so it's safe to share.`); }
+    catch (e) { setNotice(String(e)); }
+  };
+  const useTemplate = async () => {
+    if (!radio) return;
+    const path = await pickTemplate();
+    if (!path) return;
+    try {
+      const t: unknown = JSON.parse(await api.exportLoad(path));
+      if (!isTemplate(t)) throw new Error("That file isn't a Forge template.");
+      const { draft, needKeys } = applyTemplate(t, radio.read);
+      setRadios((rs) => rs.map((r) => (r.id === radio.id ? { ...r, draft } : r)));
+      showDraft("meshtastic", radio.id, `Template "${t.name}" applied. This radio keeps its own name, keys and Wi-Fi.${needKeys.length ? ` Channel${needKeys.length === 1 ? "" : "s"} ${needKeys.join(", ")} need${needKeys.length === 1 ? "s" : ""} the group's key: enter it on Channels and keys.` : ""}`);
+    } catch (e) { setNotice(String(e instanceof Error ? e.message : e)); }
+  };
+
   const openRadios = [
     ...radios.map((r) => ({ id: r.id, system: "meshtastic" as const, nodeId: r.read.node_id, name: String(r.read.owner.long_name || r.read.node_id) })),
     ...mc.radios.map((r) => ({ id: r.id, system: "meshcore" as const, nodeId: r.read.node_id, name: r.read.settings.name || r.read.node_id })),
@@ -338,7 +361,11 @@ export default function App() {
               </div>
               <CopyToRadio system="meshtastic" others={openRadios.filter((o) => o.system === "meshtastic" && o.id !== radio.id)} onCopy={(to, wifi) => copyMt(radio.read, to, wifi, `Settings from ${String(owner.long_name || radio.read.node_id)} copied in.`)} />
               {fwMatch[radio.id] && <FirmwareStatus system="meshtastic" nodeId={radio.read.node_id} match={fwMatch[radio.id]} onUpdate={() => updateOne(radio.id)} onPicked={() => setPicked((n) => n + 1)} />}
-              <div className="row"><button className="btn small" onClick={() => close(radio.id)}>Close radio</button></div>
+              <div className="row" style={{ flexWrap: "wrap", justifyContent: "flex-start" }}>
+                <button className="btn small" onClick={saveTemplate} disabled={!inApp} title="Save these settings without names, keys or passwords, to share or reuse">Save as template…</button>
+                <button className="btn small" onClick={useTemplate} disabled={!inApp} title="Lay a saved template over this radio; you review before writing">Apply template…</button>
+                <button className="btn small" onClick={() => close(radio.id)}>Close radio</button>
+              </div>
             </div>
             <input type="search" id="find" placeholder="Search every setting" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
             <nav className="tree" aria-label="Settings">
@@ -354,7 +381,7 @@ export default function App() {
             {error && <div className="errbox" style={{ whiteSpace: "pre-line", marginBottom: 12 }}>{error} <button className="btn small" onClick={() => setError("")}>OK</button></div>}
             {query.trim()
               ? <SearchView c={{ schema, read: radio.read, draft: radio.draft, query: query.trim(), set }} groups={allGroups} onOpen={(id) => { setGroup(id); setQuery(""); }} />
-              : <GroupView c={{ schema, read: radio.read, draft: radio.draft, query, set }} g={g} />}
+              : <GroupView c={{ schema, read: radio.read, draft: radio.draft, query, set, replace: (fn) => setRadios((rs) => rs.map((r) => (r.id === cur ? { ...r, draft: fn(r.draft) } : r))) }} g={g} />}
           </main>
           <aside className="tray">
             <div className="lbl">Changes waiting</div>

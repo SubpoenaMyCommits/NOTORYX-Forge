@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { api, inApp } from "./api";
+import { joinDraft, qrSvg } from "./share";
 import type { Field, Json, Obj, Plan, RadioState, Schema } from "./types";
 import { bytes, DEFAULT_KEY, getPath, keyKind, pretty, randomKey, usSlotMHz } from "./model";
 import type { Group, Pick } from "./groups";
@@ -12,6 +14,8 @@ interface Ctx {
   draft: Plan;
   query: string;
   set: (area: Area | "channel", key: string | number | undefined, path: string[], v: Json) => void;
+  /** Replace the whole draft (joining channels from a link). */
+  replace?: (fn: (d: Plan) => Plan) => void;
 }
 
 const msgName = (s: Schema, area: Area, section?: string) => s.sections[area === "owner" ? "owner" : `${area}.${section}`] ?? "";
@@ -253,7 +257,7 @@ export function GroupView({ c, g }: { c: Ctx; g: Group }) {
       <div className="lbl">{g.title}</div>
       <h1>{g.heading}</h1>
       <p className="sub">{g.lede}</p>
-      {g.special === "channels" && <Channels c={c} />}
+      {g.special === "channels" && <><Channels c={c} /><ShareChannels c={c} /></>}
       {g.picks && <Picks c={c} picks={g.picks} />}
       {g.section && <Fields c={c} area={g.section.area} section={g.section.key} msg={msgFor(c.schema, g.section.area, g.section.key)} name={msgName(c.schema, g.section.area, g.section.key)} />}
     </section>
@@ -308,3 +312,59 @@ export function SearchView({ c, groups, onOpen }: { c: Ctx; groups: Group[]; onO
 }
 
 export type { Ctx };
+
+/** Share this radio's channels as a link and QR code, or join channels from a link. */
+function ShareChannels({ c }: { c: Ctx }) {
+  const [withRadio, setWithRadio] = useState(true);
+  const [link, setLink] = useState("");
+  const [err, setErr] = useState("");
+  const [shownQr, setShownQr] = useState(false);
+  const [join, setJoin] = useState("");
+  const [joinRadio, setJoinRadio] = useState(true);
+  const [joined, setJoined] = useState("");
+  const edited = JSON.stringify(c.draft.channels) !== JSON.stringify(c.read.channels);
+  const make = async () => {
+    setErr(""); setShownQr(false);
+    try { setLink(await api.channelUrl(c.read.channels, withRadio ? (c.read.config.lora ?? null) : null)); }
+    catch (e) { setLink(""); setErr(String(e)); }
+  };
+  const doJoin = async () => {
+    setErr(""); setJoined("");
+    try {
+      const set = await api.parseChannelUrl(join);
+      c.replace?.((d) => joinDraft(d, set, joinRadio));
+      setJoined(`${set.settings.length} channel${set.settings.length === 1 ? "" : "s"} from the link are in your changes${joinRadio && set.lora_config ? ", with its radio settings" : ""}. Review them, then write.`);
+      setJoin("");
+    } catch (e) { setErr(String(e)); }
+  };
+  return (
+    <div className="card" style={{ marginTop: 18 }}>
+      <div className="lbl">Share with phones and other radios</div>
+      <p className="sub" style={{ margin: "6px 0 10px" }}>A channel link or QR code is how the phone apps join channels. It holds the channel keys, so share it only with people who should be on these channels.</p>
+      <div className="row" style={{ justifyContent: "flex-start", flexWrap: "wrap", marginTop: 0 }}>
+        <label className="tog" style={{ gap: 8 }}><input type="checkbox" checked={withRadio} onChange={(e) => { setWithRadio(e.target.checked); setLink(""); }} /> Include radio settings (region and preset)</label>
+        <button className="btn small" onClick={make}>Make a share link</button>
+      </div>
+      {edited && <p className="h">The link shows the channels on the radio now, not your unwritten changes.</p>}
+      {link && (
+        <div style={{ marginTop: 10 }}>
+          <div className="keyrow">
+            <input type="text" readOnly aria-label="Channel link" value={shownQr ? link : `${link.slice(0, 34)}… (holds keys)`} />
+            <button className="btn small" onClick={() => navigator.clipboard?.writeText(link).catch(() => {})}>Copy link</button>
+            <button className="btn small" onClick={() => setShownQr(!shownQr)}>{shownQr ? "Hide" : "Show QR code"}</button>
+          </div>
+          {shownQr && <div style={{ background: "#fff", padding: 8, width: 232, marginTop: 10, borderRadius: 6 }} role="img" aria-label="QR code of the channel link" dangerouslySetInnerHTML={{ __html: qrSvg(link, 4).replace("<svg", '<svg width="216" height="216"') }} />}
+        </div>
+      )}
+      <div className="lbl" style={{ marginTop: 16 }}>Join channels from a link</div>
+      <form className="keyrow" style={{ marginTop: 6, flexWrap: "wrap" }} onSubmit={(e) => { e.preventDefault(); if (join.trim()) doJoin(); }}>
+        <input type="text" aria-label="Channel link to join" placeholder="https://meshtastic.org/e/#…" value={join} onChange={(e) => setJoin(e.target.value)} spellCheck={false} autoComplete="off" />
+        <button className="btn small" disabled={!join.trim() || !inApp} title={inApp ? "" : "Works in the app"}>Use these channels</button>
+        <label className="tog" style={{ gap: 8, flexBasis: "100%" }}><input type="checkbox" checked={joinRadio} onChange={(e) => setJoinRadio(e.target.checked)} /> Also use the link's radio settings (preset; region only if the link sets one)</label>
+      </form>
+      <p className="h">The link's channels replace this radio's channels, in order. Nothing is written until you review the changes.</p>
+      {joined && <div className="banner" style={{ marginTop: 8 }}>{joined}</div>}
+      {err && <div className="errbox" style={{ marginTop: 8 }}>{err}</div>}
+    </div>
+  );
+}

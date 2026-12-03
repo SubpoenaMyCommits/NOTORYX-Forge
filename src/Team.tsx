@@ -1,7 +1,8 @@
 // Team kit: set up a whole team's radios (Tech1, Tech2...) with the same
 // channels and private keys, then write and check each one in turn.
 import { useMemo, useState } from "react";
-import { api, inApp, pickKitOpen, pickKitSave } from "./api";
+import { api } from "./api";
+import { KitFileButtons } from "./KitFile";
 import { ChangeList } from "./ChangeList";
 import { checkKit, kitDraft, kitPlan, kitText, LIMITS, memberNames, newKit, parseKit, type Kit, type KitChannel } from "./kit";
 import { bytes, changes as listChanges, DEFAULT_KEY, keyKind, randomKey, usSlotMHz } from "./model";
@@ -49,17 +50,6 @@ export function TeamView({ schema, members, nums, setNums, kit, setKit, onWritte
   const up = (p: Partial<Kit>) => setKit({ ...kit, ...p });
   const upCh = (i: number, p: Partial<KitChannel>) => up({ channels: kit.channels.map((c, j) => (j === i ? { ...c, ...p } : c)) });
 
-  const save = async () => {
-    const path = await pickKitSave(kit.name);
-    if (!path) return;
-    api.kitSave(path, kitText(kit)).then(() => setMsg(`Kit saved. The file holds the channel keys: keep it somewhere safe.`)).catch((e) => setMsg(String(e)));
-  };
-  const load = async () => {
-    const path = await pickKitOpen();
-    if (!path) return;
-    try { setKit(parseKit(await api.kitLoad(path))); setStatus({}); setMsg("Kit opened."); }
-    catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
-  };
 
   const writeAll = async () => {
     setConfirm(false);
@@ -91,11 +81,11 @@ export function TeamView({ schema, members, nums, setNums, kit, setKit, onWritte
 
       <div className="teamgrid">
         <section className="card kit">
-          <div className="row" style={{ justifyContent: "space-between", marginTop: 0 }}>
+          <div className="row" style={{ justifyContent: "space-between", marginTop: 0, flexWrap: "wrap" }}>
             <input type="text" aria-label="Kit name" value={kit.name} onChange={(e) => up({ name: e.target.value })} style={{ fontWeight: 600, flex: 1 }} />
             <button className="btn small" onClick={() => { if (window.confirm("Start a new kit? The current one's keys are gone unless you saved it.")) { setKit(newKit()); setStatus({}); } }}>New</button>
-            <button className="btn small" onClick={load} disabled={!inApp}>Open…</button>
-            <button className="btn small" onClick={save} disabled={!inApp}>Save…</button>
+            <KitFileButtons name={kit.name} text={() => kitText(kit)} onMsg={setMsg}
+              onOpened={(t) => { try { setKit(parseKit(t)); setStatus({}); setMsg("Kit opened."); } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); } }} />
           </div>
 
           <div className="lbl" style={{ marginTop: 16 }}>Names</div>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, inApp, pickExport } from "./api";
 import { ChangeList } from "./ChangeList";
+import { cardsHtml, type Card } from "./share";
 import type { Change, RadioState } from "./types";
 import type { McState } from "./mc";
 import { buildFleet, compareMc, compareMt, detailsMc, detailsMt, fleetCsv, loadNotes, saveNotes, updateDue, type Details, type FleetRow, type Note } from "./fleet";
@@ -17,6 +18,7 @@ export function FleetView({ packVersions }: { packVersions: { meshtastic?: strin
   const [pick, setPick] = useState<string[]>([]);
   const [q, setQ] = useState("");
   const [msg, setMsg] = useState("");
+  const [qr, setQr] = useState(false);
 
   useEffect(() => { api.snapshots().then((s) => setRows(buildFleet(s))).catch(() => setRows([])); }, []);
   // Read each radio's newest snapshot for its firmware, hardware and settings.
@@ -64,6 +66,28 @@ export function FleetView({ packVersions }: { packVersions: { meshtastic?: strin
     } catch (e) { setMsg(String(e)); }
   };
 
+  /** A printable page with a card for each radio in the list. */
+  const printCards = async () => {
+    const path = await pickExport("NOTORYX Forge radio cards", "html", "Web page");
+    if (!path) return;
+    try {
+      const cards: Card[] = [];
+      for (const row of shown) {
+        const l = loaded[row.key]; const n = { ...EMPTY, ...notes[row.key] };
+        const base = { name: row.name, nodeId: row.nodeId, hardware: l?.d.hardware ?? "", owner: n.owner, place: n.place };
+        if (l?.mt) {
+          const used = l.mt.channels.filter((c) => c.role !== "DISABLED");
+          const names = used.map((c, i) => String((c.settings as Record<string, unknown> | undefined)?.name || (i === 0 ? "Primary" : "Unnamed")));
+          cards.push({ ...base, short: String(l.mt.owner?.short_name ?? ""), channels: names, qr: qr && used.length ? await api.channelUrl(l.mt.channels, l.mt.config.lora ?? null) : undefined });
+        } else if (l?.mc) {
+          cards.push({ ...base, short: "", channels: l.mc.channels.filter((c) => c.name).map((c) => c.name) });
+        } else cards.push({ ...base, short: "", channels: [] });
+      }
+      await api.exportSave(path, cardsHtml(cards, "NOTORYX Forge radio cards"));
+      setMsg(`Saved ${cards.length} card${cards.length === 1 ? "" : "s"} to ${path}. Open it in a web browser and print.${qr ? " The QR codes hold channel keys: keep the printouts safe." : ""}`);
+    } catch (e) { setMsg(String(e)); }
+  };
+
   const dueCount = (rows ?? []).filter(due).length;
   return (
     <div className="page">
@@ -76,6 +100,8 @@ export function FleetView({ packVersions }: { packVersions: { meshtastic?: strin
           <span className="pill">{rows.length} radio{rows.length === 1 ? "" : "s"}</span>
           {dueCount > 0 && <span className="pill heat">{dueCount} can update firmware</span>}
           <button className="btn" onClick={exportCsv} disabled={!inApp || !shown.length} title={inApp ? "Save this list as a spreadsheet" : "Works in the app"}>Save as spreadsheet…</button>
+          <button className="btn" onClick={printCards} disabled={!inApp || !shown.length} title={inApp ? "A printable page with a card for each radio in the list" : "Works in the app"}>Radio cards…</button>
+          <label className="tog" style={{ gap: 6 }} title="Lets people scan a card to join the radio's channels. The code holds the channel keys."><input type="checkbox" checked={qr} onChange={(e) => setQr(e.target.checked)} /> with channel QR codes</label>
         </div>
         {msg && <div className="banner" style={{ marginBottom: 10 }}>{msg}</div>}
         <table className="fw">

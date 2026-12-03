@@ -8,6 +8,7 @@ pub mod meshcore;
 pub mod meshtastic;
 pub mod proto;
 pub mod schema;
+pub mod share;
 pub mod snapshots;
 pub mod update;
 
@@ -492,6 +493,18 @@ fn kit_save(path: String, text: String) -> R<()> {
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
 }
 
+/// A share link (and QR code text) for a radio's channels, optionally with its radio settings.
+#[tauri::command]
+fn channel_url(channels: Vec<serde_json::Value>, lora: Option<serde_json::Value>) -> R<String> {
+    share::channel_url(&channels, lora.as_ref()).map_err(|e| format!("{e:#}"))
+}
+
+/// The channels (and radio settings) inside a share link.
+#[tauri::command]
+fn parse_channel_url(text: String) -> R<serde_json::Value> {
+    share::parse_channel_url(&text).map_err(|e| format!("{e:#}"))
+}
+
 /// File types Forge writes for you to keep or share: fleet lists, printable
 /// radio cards and settings templates. Anything else is refused.
 const EXPORT_TYPES: &[&str] = &["csv", "html", "json", "forgetemplate"];
@@ -511,6 +524,21 @@ fn export_save(path: String, text: String) -> R<()> {
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
+/// Read back a file Forge saved for sharing (a settings template). Small files only.
+#[tauri::command]
+fn export_load(path: String) -> R<String> {
+    let p = PathBuf::from(&path);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !["forgetemplate", "json"].contains(&ext.as_str()) {
+        return Err("Choose a Forge template (.forgetemplate)".into());
+    }
+    let len = std::fs::metadata(&p).map_err(|e| e.to_string())?.len();
+    if len > 2_000_000 {
+        return Err("That file is too big to be a Forge template".into());
+    }
+    std::fs::read_to_string(&p).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -539,6 +567,9 @@ pub fn run() {
             snapshot_list,
             snapshot_load,
             export_save,
+            channel_url,
+            parse_channel_url,
+            export_load,
             firmware_packs,
             firmware_import,
             uf2_drives,

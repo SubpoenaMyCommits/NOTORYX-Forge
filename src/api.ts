@@ -3,11 +3,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  BleRadio, Change, EspMode, EspPlan, EspProgress, EspResult, FirmwareTarget, LogLine, Pack, Plan, PortInfo, RadioState, Schema, SnapshotEntry, Target, Uf2Drive, WriteResult,
+  BleRadio, Change, EspMode, EspPlan, EspProgress, EspResult, FirmwareTarget, LogLine, Obj, Pack, Plan, PortInfo, RadioState, Schema, SnapshotEntry, Target, Uf2Drive, WriteResult,
 } from "./types";
 import * as demo from "./demo/demo";
 import type { McPlan, McState, McWriteResult } from "./mc";
 import type { Latest } from "./updates";
+import type { ChannelSet } from "./share";
 
 export interface UpdateStarted { method: "esp" | "uf2" | "needs_reset"; port: string }
 export interface PackDownload { done: number; total: number; stage: "downloading" | "checking" | "done" }
@@ -45,6 +46,9 @@ export const api = {
   mcChanges: (id: string, plan: McPlan): Promise<Change[]> => (inApp ? invoke("mc_changes", { id, plan }) : Promise.resolve([])),
   mcWrite: (id: string, plan: McPlan): Promise<McWriteResult> => (inApp ? invoke("mc_write", { id, plan }) : demo.mcWrite(id, plan)),
   mcDisconnect: (id: string): Promise<void> => (inApp ? invoke("mc_disconnect", { id }) : demo.mcDisconnect(id)),
+  channelUrl: (channels: Obj[], lora: Obj | null): Promise<string> => (inApp ? invoke("channel_url", { channels, lora }) : Promise.resolve("https://meshtastic.org/e/#CgMSAQESBggBQANIAQ")),
+  parseChannelUrl: (text: string): Promise<ChannelSet> => (inApp ? invoke("parse_channel_url", { text }) : Promise.reject("Reading channel links works in the app")),
+  exportLoad: (path: string): Promise<string> => (inApp ? invoke("export_load", { path }) : Promise.reject("Opening templates works in the app")),
   exportSave: (path: string, text: string): Promise<void> => (inApp ? invoke("export_save", { path, text }) : Promise.reject("Saving files works in the app")),
   kitSave: (path: string, text: string): Promise<void> => (inApp ? invoke("kit_save", { path, text }) : Promise.reject("Saving kits works in the app")),
   firmwareLatest: (): Promise<Latest> => (inApp ? invoke("firmware_latest") : demo.firmwareLatest()),
@@ -109,5 +113,13 @@ export async function pickExport(name: string, ext: "csv" | "html" | "json" | "f
   if (!inApp) return null;
   const { save } = await import("@tauri-apps/plugin-dialog");
   const r = await save({ defaultPath: `${name.replace(/[^\w .-]+/g, "").trim() || "NOTORYX Forge"}.${ext}`, filters: [{ name: what, extensions: [ext] }] });
+  return typeof r === "string" ? r : null;
+}
+
+/** Ask for a settings template to open. */
+export async function pickTemplate(): Promise<string | null> {
+  if (!inApp) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const r = await open({ multiple: false, filters: [{ name: "Forge template", extensions: ["forgetemplate"] }] });
   return typeof r === "string" ? r : null;
 }
