@@ -139,6 +139,20 @@ jobs:
             (cd src-tauri/target/universal-apple-darwin/release/bundle/macos && ditto -c -k --keepParent "NOTORYX Forge.app" "$GITHUB_WORKSPACE/out/NOTORYX-Forge-macos-universal.app.zip")
           fi
           ls -la out
+      # Slim installers: the same app without the firmware inside (tens of MB
+      # instead of hundreds). Forge downloads the newest firmware pack on first
+      # start, or you import one from a USB stick.
+      - name: Build slim installers
+        if: env.TAURI_EXTRA != ''
+        shell: bash
+        run: |
+          slim=$(python3 -c "import json,os; e=json.loads(os.environ['TAURI_EXTRA']); e.get('bundle',{}).pop('resources',None); print(json.dumps(e))")
+          find src-tauri/target -path '*/bundle/*' \( -name '*.dmg' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' \) -delete
+          npx tauri build ${{ matrix.args }} --config "$slim"
+          find src-tauri/target -path '*/bundle/*' \( -name '*.dmg' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' \) | while read -r f; do
+            cp "$f" "out/SLIM__$(basename "$f")"
+          done
+          ls -la out
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -168,13 +182,15 @@ jobs:
             case "$base" in
               NOTORYX-Forge-macos-universal.app.zip) new="NOTORYX-Forge_${ver}_universal.app.zip" ;;
               NOTORYX-Forge-firmware-pack.zip) new="$base" ;;
+              SLIM__*) new="$(echo "${base#SLIM__}" | sed -E 's/^NOTORYX Forge_/NOTORYX-Forge_/; s/\.(dmg|exe|deb|AppImage)$/_slim.\1/')" ;;
               *) new="$(echo "$base" | sed 's/^NOTORYX Forge_/NOTORYX-Forge_/')" ;;
             esac
             cp "$f" "rel/$new"
           done
-          # Every installer carries the offline firmware (85 MB to 600 MB). A small
+          # Every full installer carries the offline firmware (85 MB to 600 MB). A small
           # one means the firmware step was skipped: stop instead of publishing it.
           for f in rel/*.dmg rel/*.exe rel/*.deb rel/*.AppImage rel/*.app.zip; do
+            case "$f" in *_slim.*) continue ;; esac
             size=$(stat -c %s "$f")
             if [ "$size" -lt 40000000 ]; then echo "::error::$f is only $size bytes: the firmware pack is missing"; exit 1; fi
           done
