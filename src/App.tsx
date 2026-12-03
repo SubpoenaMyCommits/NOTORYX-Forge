@@ -13,6 +13,8 @@ import type { Change, LogLine, Obj, Plan, RadioState, Schema, SnapshotEntry, Tar
 import { mcChanges, type McState } from "./mc";
 import { FirmwareStatus, NewFirmwareBanner, UpdateSheet, UpdatesCard, keepPrint, useFirmware, type UpdateItem } from "./Update";
 import { CopyToRadio } from "./CopyTo";
+import { doctorMc, doctorMt } from "./doctor";
+import { DoctorCard } from "./DoctorCard";
 import { cloneDraft, cloneDraftMc, restoreDraft, restoreDraftMc } from "./clone";
 import { isMatch, matchMeshCore, matchMeshtastic, remembered, type NoMatch, type UpdateMatch } from "./updates";
 
@@ -247,6 +249,8 @@ export default function App() {
     x.section ? c.path.startsWith(`${x.section.area}.${x.section.key}.`) :
     x.picks?.some((p) => c.path === (p.area === "owner" ? `owner.${p.field}` : `${p.area}.${p.section}.${p.field}`)));
   const invalid = radio && schema ? countInvalid(schema, radio.draft, radio.read) : 0;
+  const findings = useMemo(() => (radio ? doctorMt(radio.draft) : []), [radio]);
+  const mcFindings = useMemo(() => (mc.radio ? doctorMc(mc.radio.draft, mc.radio.read.kind) : []), [mc.radio]);
   const owner = radio?.read.owner ?? {};
   const meta = radio?.read.metadata ?? {};
   const lora = radio?.read.config.lora ?? {};
@@ -300,6 +304,7 @@ export default function App() {
           onShow={(id) => { const m = mc.radios.some((r) => r.id === id); pickSystem(m ? "meshcore" : "meshtastic"); if (m) mc.setCur(id); else setCur(id); setTab("program"); }} /></div>}
       {tab === "team" && isMc && <div className="main" style={{ gridTemplateColumns: "1fr" }}><McTeam mc={mc} skipPorts={radios.map((r) => r.id)} /></div>}
       {tab === "program" && isMc && mc.radio && <McProgram mc={mc} firmware={<>
+        <DoctorCard findings={mcFindings} onFix={(f) => { const r = mc.radio!; const d = { ...r.draft, settings: { ...r.draft.settings }, channels: r.draft.channels.map((c) => ({ ...c })) }; f.fix?.apply(d); mc.setDraft(r.id, d); }} />
         <CopyToRadio system="meshcore" others={openRadios.filter((o) => o.system === "meshcore" && o.id !== mc.radio!.id)} onCopy={(to) => copyMc(mc.radio!.read, to, `Settings from ${mc.radio!.read.settings.name || mc.radio!.read.node_id} copied in.`)} />
         {fwMatch[mc.radio.id] && <FirmwareStatus system="meshcore" nodeId={mc.radio.read.node_id} match={fwMatch[mc.radio.id]} onUpdate={() => updateOne(mc.radio!.id)} onPicked={() => setPicked((n) => n + 1)} />}
       </>} />}
@@ -352,6 +357,7 @@ export default function App() {
           <aside className="tray">
             <div className="lbl">Changes waiting</div>
             <ChangeList changes={pending} />
+            <DoctorCard findings={findings} onFix={(f) => update((d) => f.fix?.apply(d))} />
             <div className="card" style={{ background: "var(--ink)" }}>
               <div className="lbl">Checks</div>
               <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
